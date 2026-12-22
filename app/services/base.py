@@ -3,6 +3,7 @@
 import json
 import random
 import re
+import secrets
 from abc import ABC, abstractmethod
 from typing import Any, Iterable
 
@@ -52,21 +53,24 @@ class Service(ABC):
 
 
 class MockService(Service):
-    """Seeded, so a new instance always gives the same sequence of responses."""
+    """Seeded, so a new instance always gives the same sequence of responses, except for the IDs."""
 
     id_prefix: str
 
     def __init__(self) -> None:
         self.rng = random.Random(self.name)
-        self._last_id = self.rng.randint(1000, 8999)
+        self._used: set[str] = set()
 
     def new_id(self) -> str:
-        self._last_id += 1
-        return f"{self.id_prefix}-{self._last_id}"
+        """An ID no other booking has. It is random, not counted up: server instances share no
+        memory, so counters that start at the same number would hand out the same IDs."""
+        while True:
+            item_id = f"{self.id_prefix}-{10_000_000 + secrets.randbelow(90_000_000)}"
+            if item_id not in self._used:
+                self._used.add(item_id)
+                return item_id
 
     def reserve(self, item_id: str) -> None:
-        """Never issue this ID or a lower one again. Used when a session comes back from a
-        saved snapshot into a server that has not seen its order."""
-        prefix, _, number = item_id.partition("-")
-        if prefix == self.id_prefix and number.isdigit():
-            self._last_id = max(self._last_id, int(number))
+        """Never issue this ID. Used when a session comes back from a saved snapshot into a
+        server that has not seen its order."""
+        self._used.add(item_id)

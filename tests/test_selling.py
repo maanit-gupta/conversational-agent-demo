@@ -43,7 +43,7 @@ def fired(out):
 
 
 def new_server(monkeypatch):
-    """What a fresh Vercel instance looks like: no sessions, no pauses, no orders, IDs from the start."""
+    """What a fresh Vercel instance looks like: no sessions, no pauses, no orders."""
     pipeline._sessions.clear()
     handoff._paused.clear()
     handoff._history.clear()
@@ -112,8 +112,8 @@ def test_quote_methods_price_only_and_fire_uses_them():
     slots = {"pickup": "Koramangala", "drop": "airport", "vehicle": "suv"}
     q = cab.quote(slots)
     assert q["vehicle"] == "suv" and cab.quote(slots) == q  # pure: asking twice changes nothing
-    first_id = cab.fire(slots)
-    assert first_id["fare_inr"] == q["fare_inr"] and first_id["ride_id"] == CabBooking().fire(slots)["ride_id"]
+    ride, fresh = cab.fire(slots), CabBooking().fire(slots)
+    assert ride["fare_inr"] == q["fare_inr"] and {**ride, "ride_id": None} == {**fresh, "ride_id": None}
 
     order = {"dish": "masala dosa", "quantity": 2, "restaurant": "Udupi Sagar"}
     fq = food.quote(order)
@@ -408,17 +408,15 @@ def test_a_tap_works_on_a_restored_session_too(monkeypatch):
 
 
 def test_a_restored_order_can_be_tracked_and_its_id_is_not_issued_again(monkeypatch):
-    new_server(monkeypatch)  # IDs start from the beginning of the sequence
+    new_server(monkeypatch)
     quoted_cab("r3")
     booked = say("yes", sid="r3")
     first_id = booked["fires"][0]["response"]["ride_id"]
     new_server(monkeypatch)
-    assert CabBooking().fire({})["ride_id"] == first_id  # the premise: a fresh server would repeat it
-
     quoted_cab("r3", booked["state"])
+    assert first_id in services.SERVICES["cab_booking"]._used  # the new server knows it is taken
     second = say("yes", sid="r3")
     assert second["fires"][0]["response"]["ride_id"] != first_id
-    assert int(second["fires"][0]["response"]["ride_id"][4:]) > int(first_id[4:])
     assert [b["id"] for b in second["view"]["booked"]][0] == first_id
     assert len(second["view"]["booked"]) == 2
 

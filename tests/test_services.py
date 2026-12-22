@@ -111,7 +111,7 @@ def test_later_cab_is_scheduled():
 ])
 def test_conflict_shape_and_category(issue, category):
     out = ConflictResolution().fire({"issue": issue, "order_id": None})
-    assert out["ticket_id"].startswith("CR-") and len(out["ticket_id"]) == 7
+    assert out["ticket_id"].startswith("CR-") and len(out["ticket_id"]) == 11
     assert out["category"] == category
     assert out["resolution"]
     assert out["order_id"] is None
@@ -128,10 +128,10 @@ def test_conflict_offers_what_the_user_asked_for():
 @pytest.mark.parametrize("cls", [FoodOrdering, CabBooking, ConflictResolution, HumanHandoff])
 def test_services_are_deterministic_but_ids_are_unique(cls):
     a, b = cls(), cls()
-    first = [a.fire({}) for _ in range(5)]
-    assert first == [b.fire({}) for _ in range(5)]
+    first, second = [a.fire({}) for _ in range(5)], [b.fire({}) for _ in range(5)]
     id_key = next(iter(first[0]))
-    assert len({r[id_key] for r in first}) == 5
+    assert len({r[id_key] for r in first + second}) == 10
+    assert [{**r, id_key: None} for r in first] == [{**r, id_key: None} for r in second]
 
 
 @pytest.mark.parametrize("name,slots,missing", [
@@ -206,3 +206,23 @@ def test_session_id_cannot_escape_the_log_folder(log_dir):
 
 def test_resume_needs_a_session():
     assert client.post("/api/resume", json={}).status_code == 422
+
+
+@pytest.mark.parametrize("make, slots, key", [
+    (CabBooking, {"pickup": "Indiranagar", "drop": "airport"}, "ride_id"),
+    (FoodOrdering, {"dish": "masala dosa", "quantity": 1, "restaurant": "Udupi Sagar"}, "order_id"),
+    (ConflictResolution, {"issue": "it was late"}, "ticket_id"),
+    (HumanHandoff, {}, "handoff_id"),
+])
+def test_separate_servers_never_give_two_bookings_the_same_id(make, slots, key):
+    servers = [make() for _ in range(20)]  # each is a server instance that has just started
+    ids = [server.fire(slots)[key] for server in servers for _ in range(5)]
+    assert len(set(ids)) == 100
+
+
+def test_an_id_already_in_use_is_not_issued_again(monkeypatch):
+    numbers = iter([5, 5, 6])
+    monkeypatch.setattr("app.services.base.secrets.randbelow", lambda n: next(numbers))
+    cab = CabBooking()
+    cab.reserve("CAB-10000005")
+    assert cab.new_id() == "CAB-10000006"
