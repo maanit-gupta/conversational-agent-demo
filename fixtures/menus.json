@@ -1,0 +1,46 @@
+{
+  "delivery_fee_inr": 40,
+  "default_price_inr": 220,
+  "restaurants": [
+    {"name": "Punjabi Tadka", "aliases": ["पंजाबी तड़का"], "eta_minutes": 35, "menu": [
+      {"name": "Paneer Butter Masala", "aliases": ["पनीर बटर मसाला"], "price_inr": 260, "veg": true, "spice": 1, "allergens": ["dairy", "nuts"], "category": "main", "popular": true},
+      {"name": "Dal Makhani", "aliases": ["दाल मखनी"], "price_inr": 220, "veg": true, "spice": 1, "allergens": ["dairy"], "category": "main", "popular": false},
+      {"name": "Butter Chicken", "aliases": ["बटर चिकन"], "price_inr": 320, "veg": false, "spice": 1, "allergens": ["dairy", "nuts"], "category": "main", "popular": true},
+      {"name": "Butter Naan", "aliases": ["बटर नान"], "price_inr": 55, "veg": true, "spice": 0, "allergens": ["gluten", "dairy"], "category": "side", "popular": false},
+      {"name": "Sweet Lassi", "aliases": ["मीठी लस्सी", "लस्सी", "lassi"], "price_inr": 70, "veg": true, "spice": 0, "allergens": ["dairy"], "category": "drink", "popular": true},
+      {"name": "Gulab Jamun", "aliases": ["गुलाब जामुन"], "price_inr": 80, "veg": true, "spice": 0, "allergens": ["dairy", "gluten"], "category": "dessert", "popular": false}
+    ]},
+    {"name": "Udupi Sagar", "aliases": ["उडुपी सागर"], "eta_minutes": 25, "menu": [
+      {"name": "Masala Dosa", "aliases": ["मसाला डोसा"], "price_inr": 110, "veg": true, "spice": 1, "allergens": ["mustard"], "category": "main", "popular": true},
+      {"name": "Idli Vada", "aliases": ["इडली वड़ा", "idli"], "price_inr": 80, "veg": true, "spice": 1, "allergens": ["mustard"], "category": "main", "popular": false},
+      {"name": "Filter Coffee", "aliases": ["फिल्टर कॉफी", "कॉफी", "coffee"], "price_inr": 45, "veg": true, "spice": 0, "allergens": ["dairy"], "category": "drink", "popular": true},
+      {"name": "Kesari Bath", "aliases": ["केसरी बाथ", "kesari"], "price_inr": 70, "veg": true, "spice": 0, "allergens": ["dairy", "nuts"], "category": "dessert", "popular": false}
+    ]},
+    {"name": "Nawabi Biryani House", "aliases": ["नवाबी बिरयानी हाउस", "Nawabi"], "eta_minutes": 40, "menu": [
+      {"name": "Chicken Biryani", "aliases": ["चिकन बिरयानी", "biryani", "बिरयानी"], "price_inr": 290, "veg": false, "spice": 2, "allergens": ["dairy"], "category": "main", "popular": true},
+      {"name": "Mutton Biryani", "aliases": ["मटन बिरयानी"], "price_inr": 380, "veg": false, "spice": 2, "allergens": ["dairy"], "category": "main", "popular": false},
+      {"name": "Veg Biryani", "aliases": ["वेज बिरयानी"], "price_inr": 230, "veg": true, "spice": 2, "allergens": ["dairy", "nuts"], "category": "main", "popular": false},
+      {"name": "Raita", "aliases": ["रायता"], "price_inr": 50, "veg": true, "spice": 0, "allergens": ["dairy"], "category": "side", "popular": true},
+      {"name": "Chicken 65", "aliases": ["चिकन 65"], "price_inr": 220, "veg": false, "spice": 3, "allergens": [], "category": "side", "popular": false},
+      {"name": "Rose Sharbat", "aliases": ["गुलाब शरबत", "शरबत", "sharbat"], "price_inr": 60, "veg": true, "spice": 0, "allergens": [], "category": "drink", "popular": false},
+      {"name": "Phirni", "aliases": ["फिरनी"], "price_inr": 90, "veg": true, "spice": 0, "allergens": ["dairy", "nuts"], "category": "dessert", "popular": false}
+    ]},
+    {"name": "Chaat Junction", "aliases": ["चाट junction", "चाट जंक्शन"], "eta_minutes": 20, "menu": [
+      {"name": "Pani Puri", "aliases": ["पानी पूरी", "golgappa"], "price_inr": 60, "veg": true, "spice": 2, "allergens": ["gluten"], "category": "main", "popular": true},
+      {"name": "Pav Bhaji", "aliases": ["पाव भाजी"], "price_inr": 130, "veg": true, "spice": 2, "allergens": ["gluten", "dairy"], "category": "main", "popular": true},
+      {"name": "Samosa", "aliases": ["समोसा", "समोसे"], "price_inr": 25, "veg": true, "spice": 1, "allergens": ["gluten"], "category": "side", "popular": false},
+      {"name": "Chole Bhature", "aliases": ["छोले भटूरे"], "price_inr": 150, "veg": true, "spice": 2, "allergens": ["gluten", "dairy"], "category": "main", "popular": false},
+      {"name": "Masala Chaas", "aliases": ["मसाला छाछ", "छाछ", "chaas"], "price_inr": 40, "veg": true, "spice": 1, "allergens": ["dairy"], "category": "drink", "popular": true},
+      {"name": "Nimbu Pani", "aliases": ["नींबू पानी"], "price_inr": 35, "veg": true, "spice": 0, "allergens": [], "category": "drink", "popular": false},
+      {"name": "Jalebi", "aliases": ["जलेबी"], "price_inr": 60, "veg": true, "spice": 0, "allergens": ["gluten"], "category": "dessert", "popular": false}
+    ]},
+    {"name": "Tandoor Express", "aliases": ["तंदूर एक्सप्रेस"], "eta_minutes": 30, "menu": [
+      {"name": "Paneer Tikka", "aliases": ["पनीर टिक्का"], "price_inr": 240, "veg": true, "spice": 2, "allergens": ["dairy"], "category": "main", "popular": true},
+      {"name": "Tandoori Chicken", "aliases": ["तंदूरी चिकन"], "price_inr": 340, "veg": false, "spice": 2, "allergens": ["dairy"], "category": "main", "popular": false},
+      {"name": "Paneer Butter Masala", "aliases": ["पनीर बटर मसाला"], "price_inr": 280, "veg": true, "spice": 1, "allergens": ["dairy", "nuts"], "category": "main", "popular": true},
+      {"name": "Veg Pizza", "aliases": ["पिज़्ज़ा", "pizza"], "price_inr": 250, "veg": true, "spice": 0, "allergens": ["gluten", "dairy"], "category": "main", "popular": false},
+      {"name": "Masala Lemonade", "aliases": ["मसाला लेमोनेड", "लेमोनेड", "lemonade"], "price_inr": 60, "veg": true, "spice": 1, "allergens": [], "category": "drink", "popular": true},
+      {"name": "Garlic Naan", "aliases": ["गार्लिक नान"], "price_inr": 70, "veg": true, "spice": 0, "allergens": ["gluten", "dairy"], "category": "side", "popular": false}
+    ]}
+  ]
+}

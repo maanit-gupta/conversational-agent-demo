@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent endpoint monitor</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #fff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e4df;
+    --conflict: #c2410c; --food: #15803d; --cab: #1d4ed8; --human: #7c3aed;
+    --stt: #257de0; --groq: #f47230; --chat: #00b894; --tts: #f2a600;
+    --meter: #257de0; --track: #cce3fd; --warn: #fbb315; --warn-track: #fdecc4; --crit: #dc3c3d; --crit-track: #f8d8d8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .mode { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #eee; color: var(--muted); }
+  .mode.live { background: #dcfce7; color: #166534; }
+  .mode.mock { background: #fef3c7; color: #92400e; }
+
+  /* credit meter */
+  .credits { margin-left: auto; width: min(340px, 45vw); font-size: 12px; color: var(--muted); }
+  .credits .nums { display: flex; justify-content: space-between; gap: 12px; }
+  .credits b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .track { position: relative; height: 8px; margin-top: 4px; border-radius: 99px; background: var(--track); }
+  .track .fill { height: 100%; width: 0; border-radius: 99px; background: var(--meter); transition: width .4s; }
+  .track .stop { position: absolute; left: 90%; top: -3px; width: 2px; height: 14px; background: var(--ink); }
+  .credits.warn .track { background: var(--warn-track); } .credits.warn .fill { background: var(--warn); }
+  .credits.over .track { background: var(--crit-track); } .credits.over .fill { background: var(--crit); }
+  .banner { padding: 8px 20px; background: #fee2e2; color: #991b1b; font-size: 13px; }
+  [hidden] { display: none !important; }
+  main { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.1fr); flex: 1; min-height: 0; }
+  @media (max-width: 860px) {
+    body { height: auto; } main { grid-template-columns: minmax(0, 1fr); }
+    header { flex-wrap: wrap; } .credits { width: 100%; }
+  }
+
+  /* chat */
+  .chat { display: flex; flex-direction: column; border-right: 1px solid var(--line); min-height: 0; }
+  .msgs { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 82%; padding: 9px 13px; border-radius: 14px; white-space: pre-wrap; }
+  .msg.user { align-self: flex-end; background: var(--ink); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.err { align-self: center; background: #fee2e2; color: #991b1b; font-size: 13px; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 600; margin-top: 4px; padding: 1px 7px; border-radius: 99px; color: #fff; }
+  .samples { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 20px 10px; }
+  .samples button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--panel); border-radius: 99px; padding: 4px 10px; cursor: pointer; }
+  .samples button:hover { border-color: var(--muted); }
+  form { display: flex; gap: 8px; padding: 12px 20px 18px; }
+  form input { flex: 1; min-width: 0; font: inherit; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  form button { font: inherit; padding: 10px 18px; border: 0; border-radius: 10px; background: var(--ink); color: #fff; cursor: pointer; }
+  form button:disabled { opacity: .5; cursor: default; }
+
+  .msg.note { align-self: center; color: var(--muted); font-size: 13px; padding: 2px 8px; text-align: center; }
+
+  /* push-to-talk state */
+  #talk { display: flex; align-items: center; gap: 8px; min-width: 124px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+  #talk:disabled { opacity: 1; }
+  #talk .led { width: 10px; height: 10px; border-radius: 50%; background: #d4d4cf; }
+  #talk[data-state="recording"] { border-color: var(--crit); } #talk[data-state="recording"] .led { background: var(--crit); animation: pulse 1s infinite; }
+  #talk[data-state="thinking"] { border-color: var(--groq); } #talk[data-state="thinking"] .led { background: var(--groq); animation: pulse 1s infinite; }
+  #talk[data-state="listening"] .led { background: #22c55e; }
+  #talk[data-state="speaking"] { border-color: var(--meter); } #talk[data-state="speaking"] .led { background: var(--meter); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+
+  /* handoff */
+  .handoff { margin: 0 20px 12px; padding: 12px 14px; background: #f5f3ff; border: 1px solid var(--human); border-radius: 12px; }
+  .handoff .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .handoff h2 { font-size: 14px; margin: 0; } .handoff .meta { font-size: 12px; color: var(--muted); }
+  .handoff p { margin: 8px 0 0; font-size: 13px; white-space: pre-line; }
+  .handoff button { font: inherit; font-size: 13px; padding: 6px 12px; border: 0; border-radius: 8px; background: var(--human); color: #fff; cursor: pointer; }
+  .handoff button:disabled { opacity: .5; }
+
+  /* slots and timings */
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+  .panel h2 { font-size: 14px; margin: 0; } .panel .sub { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .slot { display: flex; justify-content: space-between; gap: 10px; padding: 4px 8px; margin-top: 4px; border-radius: 6px; font-size: 13px; background: #f4f4f1; }
+  .slot span:last-child { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+  .slot.missing { background: #fef3c7; color: #92400e; box-shadow: inset 0 0 0 1px var(--warn); }
+  .slot.new { animation: filled 1.4s ease-out; } @keyframes filled { from { background: #bbf7d0; } }
+  .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; margin: 0 0 10px; font-size: 12px; }
+  .stages div { display: flex; align-items: center; gap: 6px; } .stages b { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .stages i { width: 8px; height: 8px; border-radius: 2px; background: var(--s); }
+  .turn { display: grid; grid-template-columns: 46px 1fr 62px; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); height: 20px; }
+  .turn .bar { display: flex; gap: 2px; border-radius: 99px; overflow: hidden; }
+  .turn .bar span { height: 8px; min-width: 2px; background: var(--s); } .turn > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  @media (max-width: 1100px) { .panels { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+  /* monitor */
+  .monitor { display: flex; flex-direction: column; min-height: 0; padding: 20px; gap: 16px; overflow-y: auto; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .ep { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; transition: box-shadow .3s, border-color .3s; }
+  .ep .name { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .ep .dot { width: 10px; height: 10px; border-radius: 50%; background: #d4d4cf; transition: background .2s; }
+  .ep .path { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  .ep .stats { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .ep.fire { animation: fire 1.6s ease-out; }
+  .ep.fire .dot { background: var(--c); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 25%, transparent); }
+  .ep.last { border-color: var(--c); } .ep.last .dot { background: var(--c); }
+  @keyframes fire {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 55%, transparent); transform: scale(1.02); }
+    100% { box-shadow: 0 0 0 14px transparent; transform: scale(1); }
+  }
+  .log-h { display: flex; justify-content: space-between; align-items: baseline; }
+  .log-h h2 { font-size: 14px; margin: 0; }
+  .log-h button { font: inherit; font-size: 12px; background: none; border: 0; color: var(--muted); cursor: pointer; }
+  .log { display: flex; flex-direction: column; gap: 8px; }
+  .empty { color: var(--muted); font-size: 13px; }
+  .evt { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 8px; }
+  .evt summary { cursor: pointer; padding: 8px 12px; display: flex; gap: 10px; align-items: baseline; list-style: none; }
+  .evt summary::-webkit-details-marker { display: none; }
+  .evt .ename { font-weight: 600; color: var(--c); }
+  .evt .meta { font-size: 12px; color: var(--muted); margin-left: auto; }
+  .evt .body { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 12px 10px; }
+  .evt .body div > b { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .evt pre { margin: 4px 0 0; font: 12px/1.4 ui-monospace, Menlo, monospace; background: #f4f4f1; padding: 8px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+  .evt.error { border-left-color: #dc2626; }
+
+  /* voice controls */
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 0 20px 8px; font-size: 13px; color: var(--muted); }
+  .controls label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .controls button { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid var(--line); background: var(--panel); border-radius: 99px; cursor: pointer; color: var(--ink); }
+  .vu { width: 60px; height: 6px; border-radius: 99px; background: #e4e4df; overflow: hidden; } .vu i { display: block; height: 100%; width: 0; background: var(--stt); }
+  #talk:not(:disabled) { cursor: pointer; } #talk:not(:disabled):hover { border-color: var(--muted); }
+  .lang { display: inline-block; font-size: 10px; font-weight: 600; letter-spacing: .03em; padding: 0 6px; margin-left: 6px; border-radius: 99px; background: rgba(255,255,255,.2); vertical-align: 1px; }
+  .msg.bot .lang { background: #eef2ff; color: #3730a3; }
+  .msg.agent { align-self: flex-start; background: #f5f3ff; border: 1px solid var(--human); border-bottom-left-radius: 4px; }
+  .msg.agent::before { content: "Human agent"; display: block; font-size: 11px; font-weight: 600; color: var(--human); }
+  .msg .via { font-size: 11px; opacity: .7; display: block; margin-top: 2px; }
+
+  /* decision, frustration, tracking */
+  .panel pre.json { margin: 0; max-height: 210px; overflow: auto; font: 11.5px/1.4 ui-monospace, Menlo, monospace; background: #f4f4f1; padding: 8px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+  .fr { height: 10px; border-radius: 99px; background: linear-gradient(90deg, #22c55e, #fbb315 55%, #dc3c3d); position: relative; margin: 6px 0 4px; }
+  .fr .needle { position: absolute; top: -4px; width: 4px; height: 18px; border-radius: 2px; background: var(--ink); left: 0; transition: left .5s; }
+  .fr .mark { position: absolute; top: -2px; width: 1px; height: 14px; background: rgba(0,0,0,.4); }
+  .fr-hist { display: flex; gap: 3px; align-items: flex-end; height: 26px; margin-top: 8px; } .fr-hist span { flex: 1; max-width: 18px; border-radius: 2px 2px 0 0; background: var(--c); min-height: 2px; }
+  .trk { border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 8px; padding: 8px 10px; margin-top: 6px; font-size: 13px; }
+  .trk .top { display: flex; justify-content: space-between; gap: 8px; } .trk .top b { font-size: 12px; }
+  .trk .steps { display: flex; gap: 3px; margin-top: 6px; } .trk .steps span { flex: 1; height: 6px; border-radius: 99px; background: #e4e4df; }
+  .trk .steps span.on { background: var(--c); } .trk .meta { font-size: 11.5px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; }
+  .replay-bar { padding: 6px 20px; background: #ecfeff; color: #155e75; font-size: 13px; display: flex; gap: 12px; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Conversational agent · endpoint monitor</h1>
+  <span id="mode" class="mode">connecting…</span>
+  <div class="credits" id="credits">
+    <div class="nums"><span>Session <b id="c-session">₹0.00</b></span><span>Total <b id="c-total">₹0.00</b> of ₹1,000</span></div>
+    <div class="track" id="c-track" role="meter" aria-label="Sarvam credits spent" aria-valuemin="0" aria-valuemax="1000" aria-valuenow="0">
+      <div class="fill" id="c-fill"></div><div class="stop" title="Hard stop at ₹900"></div>
+    </div>
+  </div>
+</header>
+<div class="banner" id="budget" role="alert" hidden></div>
+<div class="replay-bar" id="replay-bar" hidden><b>Replay</b><span id="replay-info"></span></div>
+<main>
+  <section class="chat">
+    <div id="msgs" class="msgs"></div>
+    <div class="samples" id="samples"></div>
+    <div class="handoff" id="handoff" role="status" hidden>
+      <div class="top"><div><h2>Human agent joined</h2><div class="meta" id="h-meta"></div></div><button id="resume" type="button">Resume bot</button></div>
+      <p id="h-summary"></p>
+    </div>
+    <div class="controls" id="controls">
+      <label title="Talk without holding the button. Speak over the bot to interrupt it."><input type="checkbox" id="handsfree"> Hands-free</label>
+      <label title="Speak replies to typed messages out loud too (uses Sarvam TTS credits). Voice turns are always spoken."><input type="checkbox" id="speak" checked> Speak replies</label>
+      <span class="vu" title="Microphone level"><i id="vu"></i></span>
+      <span style="margin-left:auto"></span>
+      <button type="button" id="save" title="Download this session to replay later">Save session</button>
+      <button type="button" id="load" title="Replay a saved session without spending credits">Replay…</button>
+      <a href="/agent" target="_blank" style="font-size:12px">Agent desk ↗</a>
+      <input type="file" id="file" accept=".json,application/json" hidden>
+    </div>
+    <form id="form">
+      <button id="talk" type="button" data-state="idle" title="Hold to talk, or hold the space bar"><span class="led"></span><span id="talk-label"></span></button>
+      <input id="input" autocomplete="off" placeholder="Type a message…">
+      <button id="send">Send</button>
+    </form>
+  </section>
+  <section class="monitor">
+    <div class="grid" id="grid"></div>
+    <div class="panels">
+      <div class="panel"><h2>Slots</h2><div class="sub" id="s-intent">No intent yet</div><div id="slots"></div></div>
+      <div class="panel"><h2>Stage timings</h2><div class="sub" id="t-sub">No turn timed yet</div><div class="stages" id="stages"></div><div id="turns"></div></div>
+    </div>
+    <div class="panels">
+      <div class="panel"><h2>Decision explainer</h2><div class="sub" id="d-sub">Groq's JSON for the last turn</div><pre class="json" id="decision">No decision yet.</pre></div>
+      <div class="panel"><h2>Frustration</h2><div class="sub" id="f-sub">Calm</div>
+        <div class="fr"><div class="mark" style="left:60%" title="Two turns above this hand off"></div><div class="mark" style="left:80%" title="One turn above this hands off"></div><div class="needle" id="needle"></div></div>
+        <div class="fr-hist" id="fr-hist"></div>
+        <h2 style="margin-top:12px">Tracking</h2><div id="tracking"><div class="empty">Orders and rides show here once they're placed.</div></div>
+      </div>
+    </div>
+    <div class="log-h"><h2>Endpoint calls</h2><button id="clear" type="button">Clear</button></div>
+    <div class="log" id="log"><div class="empty" id="empty">No endpoint has fired yet. Send a message.</div></div>
+  </section>
+</main>
+<script>
+const EP = {
+  conflict_resolution: { label: "Conflict Resolution", path: "POST /endpoints/conflict-resolution", c: "var(--conflict)" },
+  food_ordering:       { label: "Food Ordering",       path: "POST /endpoints/food-ordering",       c: "var(--food)" },
+  cab_booking:         { label: "Cab Booking",         path: "POST /endpoints/cab-booking",         c: "var(--cab)" },
+  human_handoff:       { label: "Human Handoff",       path: "POST /endpoints/human-handoff",       c: "var(--human)" },
+};
+const SAMPLES = [
+  "Order two masala dosas from Udupi Sagar and book a cab from Koramangala to the airport",
+  "Where is my food?",
+  "My biryani arrived cold and an hour late, I want a refund",
+  "Mujhe do paneer butter masala order karna hai",
+  "This is the third time! Your service is useless, I'm furious",
+  "This isn't helping, let me talk to a real person",
+];
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const params = new URLSearchParams(location.search);
+const MOCK = params.has("mock"); // ?mock plays scripted events, no server; ?mock=budget ends at the ₹900 stop
+const sessionId = crypto.randomUUID();
+const counts = {};
+const seen = new Set();
+
+// endpoint cards
+for (const [key, ep] of Object.entries(EP)) {
+  const card = el("div", "ep"); card.id = "ep-" + key; card.style.setProperty("--c", ep.c);
+  const name = el("div", "name"); name.append(el("span", "dot"), el("span", null, ep.label));
+  card.append(name, el("div", "path", ep.path), el("div", "stats", "0 calls"));
+  $("grid").append(card); counts[key] = 0;
+}
+for (const s of SAMPLES) { const b = el("button", null, s); b.type = "button"; b.addEventListener("click", () => send(s)); $("samples").append(b); }
+
+function addMsg(role, text, endpoint, extra = {}) {
+  const m = el("div", "msg " + role, text);
+  if (extra.lang) m.append(el("span", "lang", LANG_SHORT[extra.lang] || extra.lang));
+  if (extra.via) m.append(el("span", "via", extra.via));
+  for (const ep of [endpoint].flat().filter(e => EP[e])) {
+    const t = el("span", "tag", "→ " + EP[ep].label); t.style.background = EP[ep].c; t.style.marginRight = "4px";
+    m.append(document.createElement("br"), t);
+  }
+  $("msgs").append(m); $("msgs").scrollTop = $("msgs").scrollHeight;
+  return m;
+}
+const LANG_SHORT = { "en-IN": "EN", "hi-IN": "HI", hinglish: "HINGLISH", "bn-IN": "BN", "ta-IN": "TA", "te-IN": "TE", "kn-IN": "KN", "ml-IN": "ML", "mr-IN": "MR", "gu-IN": "GU", "pa-IN": "PA", "od-IN": "OD" };
+
+// ---- live state panels. Event fields: docs/events.md ----
+const TALK = { idle: "Hold to talk", listening: "Listening…", recording: "Recording…", thinking: "Thinking…", speaking: "Speaking…" };
+function setTalk(state) { $("talk").dataset.state = state; $("talk-label").textContent = TALK[state]; }
+
+const words = (s) => String(s).replaceAll("_", " ");
+const isSet = (v) => v != null && v !== "" && !(Array.isArray(v) && !v.length);
+let lastSlots = { intent: null, slots: {} };
+function showSlots(evt) {
+  const slots = evt.slots || {}, missing = evt.missing_slots || [];
+  const before = evt.intent === lastSlots.intent ? lastSlots.slots : {};
+  const conf = evt.confidence == null ? "" : ` · ${Math.round(evt.confidence * 100)}% sure`;
+  $("s-intent").textContent = (EP[evt.intent]?.label || words(evt.intent)) + conf + (evt.action ? ` · ${words(evt.action)}` : "");
+  $("s-intent").title = evt.reason || "";
+  const rows = Object.entries(slots).filter(([k, v]) => isSet(v) && !missing.includes(k)).map(([k, v]) => {
+    const text = typeof v === "object" ? JSON.stringify(v) : String(v);
+    const row = el("div", "slot" + (JSON.stringify(before[k]) === JSON.stringify(v) ? "" : " new"));
+    row.append(el("span", null, words(k)), el("span", null, text)); return row;
+  });
+  for (const k of missing) { const row = el("div", "slot missing"); row.append(el("span", null, words(k)), el("span", null, "missing")); rows.push(row); }
+  $("slots").replaceChildren(...(rows.length ? rows : [el("div", "empty", "No slots for this turn.")]));
+  lastSlots = { intent: evt.intent, slots };
+}
+
+const STAGES = [["stt_ms", "STT", "var(--stt)"], ["groq_ms", "Groq", "var(--groq)"], ["chat_ms", "Sarvam chat", "var(--chat)"], ["tts_ms", "TTS", "var(--tts)"]];
+const ms = (n) => n == null ? "–" : `${Math.round(n).toLocaleString("en-IN")} ms`;
+const timed = []; let turnNo = 0;
+function showTimings(evt) {
+  const total = evt.total_ms ?? STAGES.reduce((sum, [k]) => sum + (evt[k] || 0), 0);
+  timed.unshift({ ...evt, total, n: ++turnNo }); timed.length = Math.min(timed.length, 4);
+  $("t-sub").textContent = `Turn ${turnNo} took ${ms(total)}`;
+  $("stages").replaceChildren(...STAGES.map(([k, label, c]) => {
+    const d = el("div"); d.style.setProperty("--s", c); d.append(el("i"), el("span", null, label), el("b", null, ms(evt[k]))); return d;
+  }));
+  const longest = Math.max(...timed.map(t => t.total), 1);
+  $("turns").replaceChildren(...timed.map(t => {
+    const row = el("div", "turn"), cell = el("div"), bar = el("div", "bar"); bar.style.width = `${t.total / longest * 100}%`;
+    const used = STAGES.filter(([k]) => t[k] > 0);
+    for (const [k, label, c] of used) { const seg = el("span"); seg.style.setProperty("--s", c); seg.style.flex = `${t[k]} 0 0`; seg.title = `${label}: ${ms(t[k])}`; bar.append(seg); }
+    cell.title = used.map(([k, label]) => `${label} ${ms(t[k])}`).join(" · ");
+    cell.append(bar); row.append(el("span", null, `Turn ${t.n}`), cell, el("span", null, ms(t.total))); return row;
+  }));
+}
+
+const inr = (n) => "₹" + Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function showCredits(evt) {
+  // The total is shared by every session; the session figure is only ours.
+  if (evt.session_inr != null && (!evt.session_id || evt.session_id === sessionId)) $("c-session").textContent = inr(evt.session_inr);
+  if (evt.total_inr == null) return;
+  $("c-total").textContent = inr(evt.total_inr);
+  $("c-fill").style.width = `${Math.min(100, evt.total_inr / 10)}%`;
+  $("c-track").setAttribute("aria-valuenow", evt.total_inr);
+  $("credits").classList.toggle("over", evt.total_inr >= 900);
+  $("credits").classList.toggle("warn", evt.total_inr >= 750 && evt.total_inr < 900);
+}
+function showBudgetStop(evt) {
+  $("budget").textContent = `Sarvam budget stop: ${inr(evt.total_inr ?? 900)} spent, limit ${inr(evt.limit_inr ?? 900)}. Replies are text only and offline from here.`;
+  $("budget").hidden = false;
+}
+
+const handoffs = new Set();
+function showHandoff(evt) {
+  if (handoffs.has(evt.id)) return; handoffs.add(evt.id);
+  const r = evt.response || {};
+  $("h-meta").textContent = [r.agent, r.handoff_id, r.queue_position != null && `queue position ${r.queue_position}`, r.wait_minutes != null && `about ${r.wait_minutes} min wait`, "bot paused"].filter(Boolean).join(" · ");
+  $("h-summary").textContent = [r.summary].flat().filter(Boolean).join("\n") || "No summary was provided.";
+  $("handoff").hidden = false;
+}
+async function resumeBot() {
+  $("resume").disabled = true;
+  try {
+    if (!MOCK) {
+      const r = await fetch("/api/resume", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: sessionId }) });
+      if (!r.ok) throw new Error(r.statusText || `HTTP ${r.status}`);
+    }
+    $("handoff").hidden = true; addMsg("note", "Bot resumed.");
+  } catch (e) { addMsg("err", "Could not resume the bot: " + e.message); }
+  finally { $("resume").disabled = false; }
+}
+$("resume").addEventListener("click", resumeBot);
+
+function showDecision(evt) {
+  $("d-sub").textContent = `${evt.source === "groq" ? "Groq" : "Keyword stub"}${evt.ms ? ` · ${ms(evt.ms)}` : ""} · final action: ${words(evt.final_action)}`;
+  $("decision").textContent = JSON.stringify(evt.json ?? { stub: true, action: evt.final_action, reason: evt.final_reason }, null, 2);
+  $("decision").title = evt.final_reason || "";
+}
+const frHist = [];
+function showFrustration(evt) {
+  const v = Math.max(0, Math.min(1, evt.value || 0));
+  $("needle").style.left = `calc(${v * 100}% - 2px)`;
+  $("f-sub").textContent = (v >= .8 ? "Furious" : v >= .6 ? "Angry" : v >= .3 ? "Annoyed" : "Calm") + ` · ${Math.round(v * 100)}%` + (evt.escalated ? " · escalated to a person" : "");
+  frHist.push(v); if (frHist.length > 12) frHist.shift();
+  $("fr-hist").replaceChildren(...frHist.map(x => { const b = el("span"); b.style.height = `${Math.max(8, x * 100)}%`; b.style.setProperty("--c", x >= .8 ? "var(--crit)" : x >= .6 ? "var(--warn)" : "#22c55e"); b.title = `${Math.round(x * 100)}%`; return b; }));
+}
+const tracked = new Map();
+function showTracking(evt) {
+  const key = evt.item_id || evt.id; evt = { ...evt, id: key };
+  tracked.set(key, evt);
+  $("tracking").replaceChildren(...[...tracked.values()].reverse().map(t => {
+    const d = el("div", "trk"); d.style.setProperty("--c", EP[t.kind]?.c || "var(--muted)");
+    const top = el("div", "top"); top.append(el("span", null, t.title), el("b", null, t.id));
+    const steps = el("div", "steps");
+    for (const st of t.stages) { const sp = el("span", t.progress >= st.at ? "on" : ""); sp.title = st.label; steps.append(sp); }
+    const meta = el("div", "meta"); meta.append(el("span", null, t.label), el("span", null, t.done ? "done" : `about ${t.minutes_left} min left`));
+    d.append(top, steps, meta); return d;
+  }));
+}
+let lastLang = null;
+function showLanguage(evt) { lastLang = evt.code; }
+function showAgentMessage(evt) { if (evt.message && !seenMsgs.has(evt.message.id)) { seenMsgs.add(evt.message.id); lastAgentTs = Math.max(lastAgentTs, evt.message.ts); addMsg("agent", evt.message.text); } }
+function showDesk(evt) { if (evt.action === "closed" && !$("handoff").hidden) { $("handoff").hidden = true; addMsg("note", "The agent handed you back to the bot."); } }
+const PANELS = { slots: showSlots, timings: showTimings, credits: showCredits, budget_stop: showBudgetStop,
+  decision: showDecision, frustration: showFrustration, tracking: showTracking, language: showLanguage,
+  agent_message: showAgentMessage, desk: showDesk };
+const SHARED = new Set(["credits", "budget_stop"]); // these matter to every open page
+
+// `own` marks events that came back with this page's own turn.
+function showEvent(evt, own = false) {
+  if (evt.type in PANELS) {
+    if (seen.has(evt.id)) return; seen.add(evt.id);
+    if (own || SHARED.has(evt.type) || !evt.session_id || evt.session_id === sessionId) PANELS[evt.type](evt);
+    return;
+  }
+  // Before the dedupe: the stream may have shown this fire before we knew it was ours.
+  if (evt.endpoint === "human_handoff" && evt.status === "ok" && (own || evt.session_id === sessionId)) showHandoff(evt);
+  if (seen.has(evt.id)) return; seen.add(evt.id);
+  const ep = EP[evt.endpoint]; if (!ep) return;
+  $("empty")?.remove();
+  // light up card
+  document.querySelectorAll(".ep.last").forEach(e => e.classList.remove("last"));
+  const card = $("ep-" + evt.endpoint);
+  card.classList.remove("fire"); void card.offsetWidth; card.classList.add("fire", "last");
+  clearTimeout(card.timer); card.timer = setTimeout(() => card.classList.remove("fire"), 1600);
+  counts[evt.endpoint]++;
+  const time = new Date(evt.ts * 1000).toLocaleTimeString();
+  card.querySelector(".stats").textContent = `${counts[evt.endpoint]} call${counts[evt.endpoint] > 1 ? "s" : ""} · last ${time} · ${evt.latency_ms ?? "?"} ms`;
+  // log entry
+  const d = el("details", "evt" + (evt.status === "error" ? " error" : "")); d.style.setProperty("--c", ep.c); d.open = true;
+  const s = el("summary"); s.append(el("span", "ename", ep.label), el("span", null, evt.status), el("span", "meta", `${time} · ${evt.source || ""}`));
+  const body = el("div", "body");
+  for (const [k, v] of [["Request", evt.request], ["Response", evt.response]]) {
+    const col = el("div"); col.append(el("b", null, k), el("pre", null, JSON.stringify(v ?? {}, null, 2))); body.append(col);
+  }
+  d.append(s, body);
+  $("log").querySelectorAll("details[open]").forEach(x => x.open = false);
+  $("log").prepend(d);
+}
+
+const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const recorded = []; // every turn, for "Save session" and replay
+let busy = false;
+async function send(text) {
+  text = (text ?? $("input").value).trim(); if (!text || busy || REPLAY) return;
+  $("input").value = ""; busy = true; $("send").disabled = true;
+  const bubble = addMsg("user", text); setTalk("thinking");
+  try {
+    const r = await post("/api/turn", { session_id: sessionId, text, speak: $("speak").checked });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText || `HTTP ${r.status}`);
+    tagLang(bubble, data.language);
+    await showTurn(data);
+  } catch (e) { addMsg("err", "Error: " + e.message); }
+  finally { busy = false; if (!playing) setTalk("idle"); $("send").disabled = false; if (!handsFree) $("input").focus(); }
+}
+function tagLang(bubble, code) { if (code && bubble && !bubble.querySelector(".lang")) bubble.append(el("span", "lang", LANG_SHORT[code] || code)); }
+async function showTurn(data, opts = {}) {
+  const events = data.events || [];
+  events.forEach(e => showEvent(e, true)); // in case SSE is slower than the reply
+  if (!opts.replay) recorded.push({ at: Date.now(), transcript: data.transcript, voice: !!opts.voice, ...data });
+  if (data.reply) addMsg("bot", data.reply, (data.fires || events.filter(e => e.endpoint)).map(e => e.endpoint), { lang: data.language });
+  else if (data.paused) { addMsg("note", "Bot is paused. Your message went to the human agent."); pollAgent(); }
+  if (data.paused) pollAgent();
+  if (data.audio) await play(data.audio, data.audio_mime);
+}
+
+// ---- audio out, with barge-in ----
+let playing = null;
+function play(b64, mime) {
+  return new Promise((resolve) => {
+    stopPlayback();
+    const a = new Audio(`data:${mime || "audio/wav"};base64,` + b64); playing = a; setTalk("speaking");
+    const done = () => { if (playing === a) { playing = null; setTalk(handsFree ? "listening" : "idle"); } resolve(); };
+    a.onended = done; a.onerror = done; a.onpause = done;
+    a.play().catch(done);
+  });
+}
+function stopPlayback() { if (playing) { const a = playing; playing = null; a.pause(); } }
+
+// ---- push-to-talk and hands-free voice ----
+// The mic is captured as raw PCM and sent as 16 kHz WAV. A rolling pre-roll keeps the
+// half second before speech was detected, so hands-free mode doesn't clip the first word.
+let stream = null, ctx = null, analyser = null, rec = null, recStart = 0, handsFree = false;
+const RATE = 16000, PREROLL_S = 0.6;
+let preroll = [], prerollLen = 0, inRate = 48000;
+async function mic() {
+  if (stream) return stream;
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  ctx = new AudioContext(); inRate = ctx.sampleRate;
+  const src = ctx.createMediaStreamSource(stream);
+  analyser = ctx.createAnalyser(); analyser.fftSize = 1024; src.connect(analyser);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  proc.onaudioprocess = (e) => {
+    const chunk = new Float32Array(e.inputBuffer.getChannelData(0));
+    if (rec) { rec.chunks.push(chunk); return; }
+    preroll.push(chunk); prerollLen += chunk.length;
+    while (prerollLen - preroll[0].length > inRate * PREROLL_S) prerollLen -= preroll.shift().length;
+  };
+  const mute = ctx.createGain(); mute.gain.value = 0; src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+  meterLoop();
+  return stream;
+}
+function level() {
+  if (!analyser) return 0;
+  const buf = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(buf);
+  let sum = 0; for (const x of buf) sum += x * x; return Math.sqrt(sum / buf.length);
+}
+function toWav(chunks) {
+  let n = 0; for (const c of chunks) n += c.length;
+  const all = new Float32Array(n); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = inRate / RATE, len = Math.floor(n / ratio), pcm = new Int16Array(len);
+  for (let i = 0; i < len; i++) { // average each window: a cheap low-pass before downsampling
+    const s0 = Math.floor(i * ratio), s1 = Math.min(n, Math.floor((i + 1) * ratio)); let acc = 0;
+    for (let j = s0; j < s1; j++) acc += all[j];
+    const v = Math.max(-1, Math.min(1, acc / Math.max(1, s1 - s0))); pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.byteLength), d = new DataView(buf);
+  const str = (off, t) => [...t].forEach((ch, i) => d.setUint8(off + i, ch.charCodeAt(0)));
+  str(0, "RIFF"); d.setUint32(4, 36 + pcm.byteLength, true); str(8, "WAVE"); str(12, "fmt ");
+  d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, RATE, true);
+  d.setUint32(28, RATE * 2, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true); str(36, "data"); d.setUint32(40, pcm.byteLength, true);
+  new Int16Array(buf, 44).set(pcm);
+  return { blob: new Blob([buf], { type: "audio/wav" }), seconds: len / RATE };
+}
+const SPEECH = 0.02, SILENCE_MS = 900, START_MS = 120, BARGE_MS = 250, MAX_REC_MS = 25000;
+let loud = 0, quietSince = 0, lastTick = performance.now();
+function meterLoop() {
+  const now = performance.now(), dt = now - lastTick; lastTick = now;
+  const v = level(); $("vu").style.width = `${Math.min(100, v * 900)}%`;
+  if (handsFree && !REPLAY) {
+    const speaking = v > (playing ? SPEECH * 1.8 : SPEECH); // echo cancellation leaves some bot audio
+    loud = speaking ? loud + dt : 0;
+    if (playing && loud > BARGE_MS) { stopPlayback(); startRec(); addMsg("note", "You interrupted the bot."); }
+    else if (!rec && !busy && !playing && loud > START_MS) startRec();
+    if (rec) {
+      if (speaking) quietSince = 0; else if (!quietSince) quietSince = now;
+      if ((quietSince && now - quietSince > SILENCE_MS) || now - recStart > MAX_REC_MS) stopRec();
+    }
+  }
+  requestAnimationFrame(meterLoop);
+}
+async function startRec() {
+  if (rec || busy || REPLAY) return;
+  try { await mic(); } catch (e) { addMsg("err", "Microphone unavailable: " + e.message); setHandsFree(false); return; }
+  if (ctx.state === "suspended") await ctx.resume();
+  stopPlayback();
+  rec = { chunks: handsFree ? [...preroll] : [] }; preroll = []; prerollLen = 0;
+  recStart = performance.now(); quietSince = 0; setTalk("recording");
+}
+function stopRec() {
+  if (!rec) return;
+  const r = rec; rec = null;
+  const { blob, seconds } = toWav(r.chunks);
+  sendVoice(blob, seconds * 1000);
+}
+async function sendVoice(blob, durMs) {
+  if (durMs < 400) { setTalk(handsFree ? "listening" : "idle"); return; }
+  busy = true; setTalk("thinking"); $("send").disabled = true;
+  const fd = new FormData(); fd.append("audio", blob, "speech.wav"); fd.append("session_id", sessionId); fd.append("duration_ms", String(Math.round(durMs)));
+  try {
+    const r = await fetch("/api/voice", { method: "POST", body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+    if (data.heard_nothing) { addMsg("note", "Didn't catch that."); return; }
+    addMsg("user", data.transcript, null, { lang: data.language, via: "🎙 voice" });
+    busy = false; await showTurn(data, { voice: true });
+  } catch (e) { addMsg("err", "Voice error: " + e.message); }
+  finally { busy = false; $("send").disabled = false; if (!playing && !rec) setTalk(handsFree ? "listening" : "idle"); }
+}
+function setHandsFree(on) {
+  handsFree = on; $("handsfree").checked = on; $("talk").disabled = on;
+  if (on) mic().then(() => setTalk("listening")).catch(e => { addMsg("err", "Microphone unavailable: " + e.message); setHandsFree(false); });
+  else { stopRec(); setTalk("idle"); }
+}
+$("handsfree").addEventListener("change", (e) => setHandsFree(e.target.checked));
+// Typed replies are spoken by default; remember if the user turns that off.
+if (localStorage.getItem("speakReplies") === "0") $("speak").checked = false;
+$("speak").addEventListener("change", (e) => localStorage.setItem("speakReplies", e.target.checked ? "1" : "0"));
+const talk = $("talk");
+talk.addEventListener("pointerdown", (e) => { e.preventDefault(); talk.setPointerCapture(e.pointerId); startRec(); });
+talk.addEventListener("pointerup", stopRec); talk.addEventListener("pointercancel", stopRec);
+let spaceDown = false;
+addEventListener("keydown", (e) => { if (e.code === "Space" && !e.repeat && document.activeElement !== $("input") && !handsFree) { e.preventDefault(); spaceDown = true; startRec(); } });
+addEventListener("keyup", (e) => { if (e.code === "Space" && spaceDown) { e.preventDefault(); spaceDown = false; stopRec(); } });
+
+// ---- human takeover: hear the agent while paused ----
+let pollTimer = null, lastAgentTs = 0; const seenMsgs = new Set();
+function pollAgent() {
+  if (pollTimer || MOCK || REPLAY) return;
+  pollTimer = setInterval(async () => {
+    try {
+      const d = await (await fetch(`/api/messages?session_id=${encodeURIComponent(sessionId)}&after=${lastAgentTs}`)).json();
+      for (const m of d.messages) { if (m.from === "agent") showAgentMessage({ message: m }); lastAgentTs = Math.max(lastAgentTs, m.ts); }
+      if (!d.paused) { clearInterval(pollTimer); pollTimer = null; if (!$("handoff").hidden) { $("handoff").hidden = true; addMsg("note", "The agent handed you back to the bot."); } }
+    } catch {}
+  }, 2000);
+}
+
+// ---- tracking refresh ----
+setInterval(async () => {
+  if (MOCK || REPLAY) return;
+  for (const t of tracked.values()) if (!t.done) {
+    try { const r = await fetch(`/api/track/${t.id}`); if (r.ok) showTracking(await r.json()); } catch {}
+  }
+}, 2000);
+
+// ---- save and replay ----
+$("save").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify({ version: 1, saved: new Date().toISOString(), session_id: sessionId, turns: recorded })], { type: "application/json" });
+  const a = el("a"); a.href = URL.createObjectURL(blob); a.download = `session-${sessionId.slice(0, 8)}.json`; a.click();
+});
+$("load").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", async (e) => { const f = e.target.files[0]; if (f) replay(JSON.parse(await f.text()), f.name); });
+let REPLAY = false;
+async function replay(saved, name) {
+  REPLAY = true; setHandsFree(false);
+  $("replay-bar").hidden = false; $("samples").hidden = true; $("input").disabled = $("send").disabled = $("talk").disabled = true;
+  $("input").placeholder = "Replaying a saved session. Reload to talk."; $("mode").textContent = "Replay · no API calls"; $("mode").className = "mode mock";
+  const turns = saved.turns || [];
+  const wait = (t) => new Promise(r => setTimeout(r, t));
+  for (const [i, t] of turns.entries()) {
+    $("replay-info").textContent = `${name || "session"} · turn ${i + 1} of ${turns.length}`;
+    if (i) await wait(Math.min(4000, Math.max(600, t.at - turns[i - 1].at - (turns[i - 1].audio ? 3000 : 0))));
+    setTalk(t.voice ? "recording" : "thinking"); await wait(t.voice ? 900 : 300);
+    if (t.transcript) addMsg("user", t.transcript, null, { lang: t.language, via: t.voice ? "🎙 voice" : null });
+    setTalk("thinking");
+    const tm = (t.events || []).find(e => e.type === "timings");
+    await wait(Math.min(2500, tm?.total_ms || 700));
+    // fresh ids, so a replayed event isn't dropped as already seen
+    await showTurn({ ...t, events: (t.events || []).map(e => ({ ...e, id: "r" + i + "_" + e.id, session_id: sessionId })), fires: (t.fires || []).map(e => ({ ...e, session_id: sessionId })) }, { replay: true });
+    setTalk("idle");
+  }
+  $("replay-info").textContent = `${name || "session"} · finished, ${turns.length} turns`;
+}
+
+$("form").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+$("clear").addEventListener("click", () => { $("log").replaceChildren(el("div", "empty", "Log cleared.")); });
+
+// Keep the newest message in view when the handoff card or budget banner takes space.
+new ResizeObserver(() => { $("msgs").scrollTop = $("msgs").scrollHeight; }).observe($("msgs"));
+setTalk("idle");
+if (MOCK) playMock(params.get("mock"));
+else if (params.has("replay")) fetch(`/replays/${encodeURIComponent(params.get("replay") || "demo")}.json`).then(r => r.json()).then(j => replay(j, params.get("replay") || "demo")).catch(e => addMsg("err", "Replay not found: " + e.message));
+else {
+  fetch("/api/config").then(r => r.json()).then(c => {
+    const m = $("mode"); m.textContent = c.offline ? "Offline · no Sarvam calls" : "Live · Sarvam";
+    m.className = "mode " + (c.offline ? "mock" : "live");
+  });
+  fetch("/api/config").then(r => r.json()).then(c => {
+    if (c.stream) new EventSource("/events").addEventListener("message", (e) => showEvent(JSON.parse(e.data)));
+    if (c.total_inr != null) showCredits({ id: "init", type: "credits", total_inr: c.total_inr });
+  });
+  // Open with ?demo to play the four sample messages one after another.
+  if (params.has("demo")) (async () => { for (const s of SAMPLES) { await send(s); await new Promise(r => setTimeout(r, 1200)); } })();
+}
+
+// The SPEC section 1 demo script as mocked events, in the shapes of docs/events.md.
+async function playMock(variant) {
+  const wait = (t) => new Promise(r => setTimeout(r, t));
+  const food = { dish: "Paneer Butter Masala", quantity: 2 };
+  const steps = [
+    { say: "Mujhe do paneer butter masala order karna hai", reply: "Zaroor! Kis restaurant se mangwana hai?", t: [610, 420, 730, 640], cost: 0.31,
+      slots: ["food_ordering", 0.96, food, ["restaurant"], "ask_followup"] },
+    { say: "Punjabi Tadka se", reply: "Aapka order confirm ho gaya. Lagbhag 32 minute mein pahunch jayega.", t: [430, 390, 690, 720], cost: 0.42,
+      slots: ["food_ordering", 0.98, { ...food, restaurant: "Punjabi Tadka" }, [], "fire_endpoint"],
+      fire: { order_id: "ORD-4821", items: [{ name: "Paneer Butter Masala", quantity: 2, price_inr: 260 }], total_inr: 520, eta_minutes: 32 } },
+    { say: "Book a cab to the airport", reply: "Sure. Where should the driver pick you up?", t: [480, 360, 640, 510], cost: 0.27,
+      slots: ["cab_booking", 0.97, { drop: "Airport" }, ["pickup"], "ask_followup"] },
+    { say: "From Koramangala", reply: "Booked! Ramesh will reach you in 6 minutes. The fare is ₹740.", t: [390, 370, 660, 690], cost: 0.39,
+      slots: ["cab_booking", 0.98, { pickup: "Koramangala", drop: "Airport" }, [], "fire_endpoint"],
+      fire: { ride_id: "RIDE-7305", vehicle: "Sedan", driver: "Ramesh", fare_inr: 740, eta_minutes: 6 } },
+    { say: "My last order came cold and the driver was rude", reply: "I'm sorry about that. I've opened ticket CR-1042 and offered you a refund.", t: [560, 450, 780, 810], cost: 0.44,
+      slots: ["conflict_resolution", 0.94, { issue: "Cold food and a rude driver" }, [], "fire_endpoint"],
+      fire: { ticket_id: "CR-1042", category: "food_quality", resolution_offered: "Full refund" } },
+    { say: "I want to talk to a real person", reply: "Connecting you to a person now. You're second in the queue.", t: [450, 340, 910, 620], cost: 0.36,
+      slots: ["human_handoff", 0.99, {}, [], "handoff"],
+      fire: { handoff_id: "HUM-2217", agent: "Priya", queue_position: 2, wait_minutes: 4, summary: "Ordered 2 paneer butter masala and booked an airport cab.\nComplained about cold food and a rude driver; ticket CR-1042 is open.\nAsked to speak to a person." } },
+  ];
+  $("mode").textContent = "Mock events · scripted demo"; $("mode").className = "mode mock";
+  $("samples").hidden = true; $("input").disabled = $("send").disabled = true; $("input").placeholder = "Scripted demo is playing";
+  let session = 0, n = 0; const start = variant === "budget" ? 897.9 : 312.4;
+  const emit = (e) => showEvent({ id: "mock_" + ++n, ts: Date.now() / 1000, session_id: sessionId, ...e });
+  emit({ type: "credits", session_inr: 0, total_inr: start });
+  for (const { say, reply, t, cost, slots: [intent, confidence, slots, missing_slots, action], fire } of steps) {
+    setTalk("recording"); await wait(900);
+    setTalk("thinking"); await wait(t[0]); addMsg("user", say);
+    await wait(t[1]); emit({ type: "slots", intent, confidence, slots, missing_slots, action, reason: "Scripted" });
+    if (fire) emit({ endpoint: intent, status: "ok", latency_ms: 4, request: slots, response: fire, source: "mock" });
+    await wait(t[2] + t[3]);
+    addMsg("bot", reply, fire && intent); session += cost;
+    emit({ type: "timings", stt_ms: t[0], groq_ms: t[1], chat_ms: t[2], tts_ms: t[3], total_ms: t.reduce((a, b) => a + b) });
+    emit({ type: "credits", session_inr: session, total_inr: start + session });
+    if (start + session >= 900 && $("budget").hidden) emit({ type: "budget_stop", total_inr: start + session, limit_inr: 900 });
+    setTalk("speaking"); await wait(1600); setTalk("idle"); await wait(500);
+  }
+  $("input").placeholder = "Demo finished. Reload to replay.";
+}
+</script>
+</body>
+</html>

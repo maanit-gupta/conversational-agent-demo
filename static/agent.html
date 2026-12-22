@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent desk</title>
+<style>
+  :root { --bg: #f6f6f4; --panel: #fff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e4df; --human: #7c3aed; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; } header span { font-size: 12px; color: var(--muted); }
+  main { flex: 1; display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  aside { border-right: 1px solid var(--line); overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .case { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-size: 13px; }
+  .case.sel { border-color: var(--human); box-shadow: 0 0 0 2px #ede9fe; }
+  .case b { display: block; font-size: 14px; } .case .st { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--human); }
+  .case .st.closed { color: var(--muted); } .case p { margin: 4px 0 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  section { display: flex; flex-direction: column; min-height: 0; }
+  .sum { margin: 16px 20px 0; padding: 10px 14px; background: #f5f3ff; border: 1px solid var(--human); border-radius: 10px; font-size: 13px; white-space: pre-line; }
+  .msgs { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 75%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; }
+  .msg.user { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  .msg.user::before { content: "Customer"; display: block; font-size: 11px; font-weight: 600; color: var(--muted); }
+  .msg.bot { align-self: flex-start; background: #f4f4f1; color: var(--muted); font-size: 13px; }
+  .msg.bot::before { content: "Bot"; display: block; font-size: 11px; font-weight: 600; }
+  .msg.agent { align-self: flex-end; background: var(--human); color: #fff; }
+  .msg.system { align-self: center; color: var(--muted); font-size: 12px; }
+  form { display: flex; gap: 8px; padding: 12px 20px 18px; }
+  form input { flex: 1; font: inherit; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+  button { font: inherit; padding: 10px 16px; border: 0; border-radius: 10px; background: var(--human); color: #fff; cursor: pointer; }
+  button.ghost { background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+  button:disabled { opacity: .5; cursor: default; }
+  .empty { color: var(--muted); font-size: 13px; padding: 20px; }
+</style>
+</head>
+<body>
+<header><h1>Agent desk</h1><span>Customers the bot handed to a person. Replies appear in their chat live.</span></header>
+<main>
+  <aside id="cases"><div class="empty">Nobody is waiting. Ask for a person in the customer chat.</div></aside>
+  <section>
+    <div class="sum" id="sum" hidden></div>
+    <div class="msgs" id="msgs"><div class="empty">Pick a conversation.</div></div>
+    <form id="form">
+      <input id="input" placeholder="Reply to the customer…" autocomplete="off" disabled>
+      <button id="send" disabled>Send</button>
+      <button id="release" type="button" class="ghost" disabled title="Close the case and let the bot answer again">Hand back to bot</button>
+    </form>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let current = null, after = 0;
+async function loadCases() {
+  const { cases } = await (await fetch("/api/desk")).json();
+  if (!cases.length) return;
+  $("cases").replaceChildren(...cases.map(c => {
+    const d = el("div", "case" + (c.session_id === current ? " sel" : ""));
+    d.append(el("span", "st " + c.status, c.status), el("b", null, `${c.handoff_id} · ${c.agent}`), el("p", null, c.last ? c.last.text : ""));
+    d.onclick = () => open(c.session_id); return d;
+  }));
+  if (!current) open(cases[0].session_id);
+}
+async function open(sid) {
+  current = sid; after = 0; $("msgs").replaceChildren(); await refresh(); loadCases();
+}
+async function refresh() {
+  if (!current) return;
+  const r = await fetch(`/api/desk/${encodeURIComponent(current)}?after=${after}`); if (!r.ok) return;
+  const c = await r.json();
+  $("sum").hidden = !c.summary; $("sum").textContent = "Summary\n" + (c.summary || "");
+  for (const m of c.messages) { $("msgs").append(el("div", "msg " + m.from, m.text)); after = Math.max(after, m.ts); }
+  if (c.messages.length) $("msgs").scrollTop = $("msgs").scrollHeight;
+  const live = c.paused && c.status !== "closed";
+  $("input").disabled = $("send").disabled = $("release").disabled = !live;
+}
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault(); const text = $("input").value.trim(); if (!text || !current) return;
+  $("input").value = "";
+  const r = await fetch(`/api/desk/${encodeURIComponent(current)}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  if (!r.ok) $("msgs").append(el("div", "msg system", "Not sent: " + ((await r.json()).detail || r.status)));
+  refresh();
+});
+$("release").addEventListener("click", async () => { await fetch(`/api/desk/${encodeURIComponent(current)}/release`, { method: "POST" }); refresh(); loadCases(); });
+setInterval(() => { loadCases(); refresh(); }, 1500);
+loadCases();
+</script>
+</body>
+</html>

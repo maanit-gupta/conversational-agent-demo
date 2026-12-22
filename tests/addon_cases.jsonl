@@ -1,0 +1,8 @@
+{"id": "ad01", "lang": "en", "turns": ["Order two masala dosas from Udupi Sagar and book a cab from Koramangala to the airport"], "expected_intent": "food_ordering", "expected_action": "ask_followup", "expected_fires": 0}
+{"id": "ad02", "lang": "hinglish", "turns": ["Ek veg biryani Nawabi se mangwao aur HSR Layout se ghar ke liye cab bhi book karo"], "expected_intent": "food_ordering", "expected_action": "ask_followup", "expected_fires": 0}
+{"id": "ad03", "lang": "en", "turns": ["Order one butter chicken from Punjabi Tadka", "Where is my food?"], "expected_intent": "tracking", "expected_action": "track", "expected_fires": 0}
+{"id": "ad04", "lang": "hinglish", "turns": ["Mera khana kahan hai? Kab aayega?"], "expected_intent": "tracking", "expected_action": "track", "expected_fires": 0}
+{"id": "ad05", "lang": "en", "turns": ["This is the third time my order is late!! Your service is useless, I'm done with you"], "expected_intent": "human_handoff", "expected_action": "handoff", "expected_fires": 1}
+{"id": "ad06", "lang": "ta", "turns": ["எனக்கு விமான நிலையத்திற்கு ஒரு டாக்ஸி வேண்டும்"], "expected_intent": "cab_booking", "expected_action": "ask_followup", "expected_fires": 0}
+{"id": "ad07", "lang": "bn", "turns": ["আমার খাবার ঠান্ডা এসেছে, আমি রিফান্ড চাই"], "expected_intent": "conflict_resolution", "expected_action": "fire_endpoint", "expected_fires": 1}
+{"id": "ad08", "lang": "te", "turns": ["నాకు ఒక మనిషితో మాట్లాడాలి"], "expected_intent": "human_handoff", "expected_action": "handoff", "expected_fires": 1}

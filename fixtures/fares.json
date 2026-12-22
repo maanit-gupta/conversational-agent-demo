@@ -1,0 +1,23 @@
+{
+  "default_vehicle": "mini",
+  "vehicles": {
+    "auto":  {"model": "Bajaj RE", "base_inr": 30, "per_km_inr": 15, "aliases": ["rickshaw", "ऑटो"],
+              "seats": 3, "bags": 1, "line": "The lowest fare of all, for up to three people with one bag."},
+    "mini":  {"model": "Maruti WagonR", "base_inr": 50, "per_km_inr": 18, "aliases": [],
+              "seats": 4, "bags": 2, "line": "A compact car that takes four people and two bags."},
+    "sedan": {"model": "Hyundai Aura", "base_inr": 80, "per_km_inr": 22, "aliases": [],
+              "seats": 4, "bags": 3, "line": "A bigger car with room for three bags."},
+    "suv":   {"model": "Toyota Innova", "base_inr": 120, "per_km_inr": 30, "aliases": [],
+              "seats": 6, "bags": 5, "line": "Our biggest: six seats and room for five bags."}
+  },
+  "places": [
+    {"name": "Airport", "aliases": ["airport", "एयरपोर्ट", "एअरपोर्ट", "विमानतळ", "हवाई अड्डा", "हवाई अड्डे"], "x_km": 8, "y_km": 26},
+    {"name": "Railway Station", "aliases": ["railway station", "station", "स्टेशन"], "x_km": -3, "y_km": 0},
+    {"name": "Koramangala", "aliases": ["koramangala", "kora mangala", "कोरमंगला"], "x_km": 3, "y_km": -5},
+    {"name": "Indiranagar", "aliases": ["indiranagar", "indira nagar", "indranagar", "इंदिरानगर", "इंदिरा नगर"], "x_km": 5, "y_km": 0},
+    {"name": "Whitefield", "aliases": ["whitefield", "व्हाइटफील्ड"], "x_km": 17, "y_km": 0},
+    {"name": "MG Road", "aliases": ["mg road", "m g road", "एमजी रोड"], "x_km": 1, "y_km": 0},
+    {"name": "Electronic City", "aliases": ["electronic city", "इलेक्ट्रॉनिक सिटी"], "x_km": 6, "y_km": -15},
+    {"name": "HSR Layout", "aliases": ["hsr layout", "hsr", "एचएसआर"], "x_km": 5, "y_km": -8}
+  ]
+}

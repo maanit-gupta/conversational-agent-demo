@@ -1,0 +1,17 @@
+# This file replaces .gitignore for `vercel deploy`, so everything private must be listed here too.
+.env
+.env.*
+data/
+logs/
+.venv/
+__pycache__/
+.pytest_cache/
+.claude/
+.DS_Store
+# Not needed to run the app (static/app/ is the built page).
+web/
+tests/
+docs/
+legacy/
+scripts/
+PLAN.orig.md
