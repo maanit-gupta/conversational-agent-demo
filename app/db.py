@@ -325,6 +325,9 @@ def update_status(item_id: str, status: str) -> bool:
     try:
         with connect() as conn, conn.cursor() as cur:
             if item_id.upper().startswith("CAB-"):
+                if status in ("cancelled", "completed"):
+                    from app import admin_repo
+                    return admin_repo.release_driver_for_ride(item_id, status)
                 cur.execute("UPDATE cab_bookings SET status = %s WHERE ride_id = %s", (status, item_id))
             elif item_id.upper().startswith("FD-"):
                 cur.execute("UPDATE food_orders SET status = %s WHERE order_id = %s", (status, item_id))

@@ -675,7 +675,10 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
                 )
             elif fired and fired[-1]["endpoint"] == "cab_booking":
                 resp = fired[-1]["response"]
-                if resp.get("status") != "scheduled":
+                if resp.get("status") == "no_driver_available":
+                    rendered = (f"Sorry, no online driver is available for {resp.get('vehicle', 'that category')} "
+                                f"right now. You can try another cab type or ask an admin to bring a driver online.")
+                elif resp.get("status") != "scheduled":
                     rendered = _local_engine.responses.render("booking_confirmed", language, **resp)
             elif fired and fired[-1]["endpoint"] == "food_ordering":
                 resp = fired[-1]["response"]

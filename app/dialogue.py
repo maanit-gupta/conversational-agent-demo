@@ -187,10 +187,17 @@ def _ask(session: Session, result: Step, ask: dict) -> Step:
 
 
 def _cab(session: Session, result: Step) -> Step:
-    """Pickup and drop are known: the other questions, then the types, one offer and the confirm."""
+    """Pickup and drop are known: check driver availability, then questions, types, offer and confirm."""
+    options = selling.cab_options(session.slots, session.prefs)
+    if not options:
+        where = session.slots.get("pickup") or "that location"
+        session.stage, session.quote, session.offer = "quoting", None, None
+        result.action, result.stage = "chat", "quoting"
+        result.question = f"Sorry, there is no driver available in {where} right now. Please try another pickup location."
+        result.hint = "tell the customer no driver is available there right now"
+        return result
     if ask := selling.cab_question(session.slots, session.prefs, session.skipped):
         return _ask(session, result, ask)
-    options = selling.cab_options(session.slots, session.prefs)
     chosen = selling.option(options, session.slots.get("vehicle") and
                             SERVICES["cab_booking"].choice(session.slots["vehicle"]).get("vehicle"))
     if chosen and not chosen["fits"]:

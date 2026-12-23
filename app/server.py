@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from contextlib import asynccontextmanager
 
-from app import actions, budget, config, db, desk, handoff, lang, pipeline, sarvam, selling, services, sessionlog, tracking
+from app import actions, admin_repo, admin_routes, budget, config, db, desk, handoff, lang, pipeline, sarvam, selling, services, sessionlog, tracking
 from app import state as saved_state
 from app.events import bus
 
@@ -28,10 +28,13 @@ PING_SECONDS = 15
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
     db.init_db()
+    admin_repo.run_migrations()
+    admin_repo.seed_defaults()
     yield
 
 
 app = FastAPI(title="Voice agent with live endpoint display", lifespan=_lifespan)
+app.include_router(admin_routes.router)
 # The React app, built from web/ (npm run build); its page is also served at /. check_dir: the API still starts without a build.
 app.mount("/app", StaticFiles(directory=config.ROOT / "static" / "app", html=True, check_dir=False), name="web")
 

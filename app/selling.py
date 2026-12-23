@@ -101,7 +101,7 @@ def cab_options(slots: dict, prefs: dict) -> list[dict]:
     service = SERVICES["cab_booking"]
     people, bags, budget = prefs.get("passengers") or 1, prefs.get("luggage") or 0, prefs.get("budget_inr")
     out = []
-    for kind, info in service.types().items():
+    for kind, info in service.types(pickup=slots.get("pickup", "")).items():
         fare = service.quote({**slots, "vehicle": kind})["fare_inr"]
         out.append({"id": kind, "model": info["model"], "seats": info["seats"], "bags": info["bags"],
                     "line": info["line"], "fare_inr": fare,
@@ -172,6 +172,9 @@ def split_suggestion(options: list[dict], prefs: dict) -> dict | None:
 
 
 def quoting_text(slots: dict, prefs: dict, options: list[dict]) -> str:
+    if not options:
+        where = slots.get("pickup") or "that location"
+        return f"Sorry, there is no driver available in {where} right now. Please try another pickup location."
     best = recommended(options)
     if not best:
         split = split_suggestion(options, prefs)
