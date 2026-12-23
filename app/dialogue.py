@@ -219,6 +219,8 @@ def _cab(session: Session, result: Step) -> Step:
         result.hint = "make this one offer once, without pressure; nothing is booked yet"
         return result
     session.offer = None
+    if not session.prefs.get("payment") and "payment" not in session.skipped:
+        return _ask(session, result, {"key": "payment", "text": "Would you like to pay by cash or UPI?"})
     session.prefs["payment"] = session.prefs.get("payment") or "cash"
     quote = selling.make_quote("cab_booking", {**session.slots, "vehicle": chosen["id"]})
     quote["fire_slots"].update({k: v for k in CAB_PREFS if (v := session.prefs.get(k)) is not None})

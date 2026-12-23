@@ -16,7 +16,7 @@ from tests.helpers import to_confirm
 
 client = TestClient(app)
 
-VIEW_KEYS = {"task", "stage", "ask", "chips", "options", "offer", "cart", "ride", "prefs", "booked"}
+VIEW_KEYS = {"task", "stage", "ask", "chips", "options", "offer", "cart", "ride", "route", "prefs", "booked"}
 CAB = "book a cab from Koramangala to the airport"
 FOOD = "Mujhe do paneer butter masala order karna hai"
 

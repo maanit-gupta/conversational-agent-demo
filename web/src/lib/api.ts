@@ -35,6 +35,7 @@ export interface View {
     passengers: number | null
     luggage: number | null
   } | null
+  route?: { pickup: string | null; drop: string | null } | null
   prefs: {
     budget_inr: number | null
     diet: string | null

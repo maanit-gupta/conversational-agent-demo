@@ -13,7 +13,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import actions, budget, config, desk, handoff, lang, pipeline, sarvam, selling, services, sessionlog, tracking
+from contextlib import asynccontextmanager
+
+from app import actions, budget, config, db, desk, handoff, lang, pipeline, sarvam, selling, services, sessionlog, tracking
 from app import state as saved_state
 from app.events import bus
 
@@ -23,7 +25,13 @@ MAX_AUDIO_BYTES = 3_000_000
 
 PING_SECONDS = 15
 
-app = FastAPI(title="Voice agent with live endpoint display")
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="Voice agent with live endpoint display", lifespan=_lifespan)
 # The React app, built from web/ (npm run build); its page is also served at /. check_dir: the API still starts without a build.
 app.mount("/app", StaticFiles(directory=config.ROOT / "static" / "app", html=True, check_dir=False), name="web")
 
@@ -193,6 +201,12 @@ async def desk_release(session_id: str) -> dict:
     desk.close(session_id)
     pipeline.touch(session_id)
     return {"session_id": session_id, "paused": False}
+
+
+@app.get("/api/db/bookings")
+async def db_bookings(limit: int = 50) -> dict:
+    """View recent bookings, food orders, conflicts, and handoffs saved in MySQL."""
+    return db.list_records(limit=limit)
 
 
 @app.get("/api/session/{session_id}/log")

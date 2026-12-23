@@ -5,6 +5,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { CarIcon, CheckIcon, HeadsetIcon, MinusIcon, PlayIcon, PlusIcon, SquareIcon, Trash2Icon, UtensilsIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { CabMap } from '@/components/cab-map'
 import type { View, ViewAction } from '@/lib/api'
 import type { CallSnapshot } from '@/lib/call'
 import { plural, rupees } from '@/lib/format'
@@ -144,7 +145,15 @@ function stepOf({ task, stage, cart }: View) {
 }
 
 function Task({ view, disabled, onTap }: { view: View; disabled: boolean; onTap: Tap }) {
-  const { stage, chips, options, offer, cart, ride } = view
+  const { stage, chips, options, offer, cart, ride, route, ask } = view
+  const isCab = view.task === 'cab_booking'
+  const showMap = isCab && stage !== 'booked'
+  const mapPickup = ride?.pickup ?? route?.pickup ?? null
+  const mapDrop = ride?.drop ?? route?.drop ?? null
+  const mapPickOptions =
+    isCab && (ask?.key === 'pickup' || ask?.key === 'drop')
+      ? chips.map(({ label, action }) => ({ label, onPick: () => onTap(action, label) }))
+      : undefined
   const answers = chips.map(({ label, action }, i) => {
     const main = i === 0 && (stage === 'offering' || stage === 'confirming')
     return (
@@ -176,6 +185,9 @@ function Task({ view, disabled, onTap }: { view: View; disabled: boolean; onTap:
           </Button>
         )}
       </div>
+      {showMap ? (
+        <CabMap pickup={mapPickup} drop={mapDrop} pickOptions={mapPickOptions} disabled={disabled} />
+      ) : null}
       {offer ? (
         <Card aria-label="Offer" className="border-(--brand) flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -400,6 +412,15 @@ function Receipt({
         <span className="text-muted-foreground tabular-nums">{booking.id}</span>
       </div>
       <p>{booking.title}</p>
+      {cab && typeof answer?.pickup === 'string' && typeof answer?.drop === 'string' ? (
+        <CabMap
+          pickup={answer.pickup}
+          drop={answer.drop}
+          trackingStage={status?.stage ?? (typeof answer.status === 'string' ? answer.status : null)}
+          etaLabel={eta}
+          className="h-40 sm:h-44"
+        />
+      ) : null}
       {about.length ? <p className="text-muted-foreground">{about.join(' · ')}</p> : null}
       {booking.total_inr === null ? null : <Total label={cab ? 'Fare' : 'Total'} amount={booking.total_inr} />}
       {(status?.can_cancel ?? booking.can_cancel) ? (

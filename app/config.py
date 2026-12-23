@@ -38,6 +38,12 @@ SARVAM_TTS_MODEL = "bulbul:v4-flash"
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "").strip() or secrets.token_hex(32)
 
 OFFLINE = is_offline(os.environ.get("OFFLINE", ""), SARVAM_API_KEY)
+# Zero-cost local conversational intelligence engine (enabled by default).
+USE_LOCAL_ENGINE = os.environ.get("USE_LOCAL_ENGINE", "1").strip().lower() in {"1", "true", "yes", "on"}
+# External LLM calls (Groq / Sarvam Chat) are disabled by default to guarantee zero LLM cost.
+ENABLE_EXTERNAL_LLM = os.environ.get("ENABLE_EXTERNAL_LLM", "0").strip().lower() in {"1", "true", "yes", "on"}
+# Hybrid fallback: call Groq only when local engine is genuinely unsure or voice STT garbled a choice.
+ENABLE_GROQ_FALLBACK = os.environ.get("ENABLE_GROQ_FALLBACK", "1").strip().lower() in {"1", "true", "yes", "on"}
 BUDGET_LIMIT_INR = 900
 REPLY_MAX_CHARS = 300
 # One browser session may spend at most this much, so a public link can't drain the budget.
@@ -51,3 +57,12 @@ _WRITABLE = Path("/tmp") if ON_VERCEL else ROOT
 DATA_DIR = _WRITABLE / "data"
 LOG_DIR = _WRITABLE / "logs"
 BLOB_TOKEN = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
+
+# MySQL persistence for bookings, food orders, conflicts, and handoffs.
+DB_HOST = os.environ.get("DB_HOST", "").strip()
+DB_PORT = int(os.environ.get("DB_PORT", "3306"))
+DB_NAME = os.environ.get("DB_NAME", "").strip()
+DB_USER = os.environ.get("DB_USER", "").strip()
+DB_PASSWORD = os.environ.get("DB_PASSWORD", "").strip()
+DB_SSL = os.environ.get("DB_SSL", "preferred").strip().lower()
+DB_ENABLED = bool(DB_HOST and DB_NAME and DB_USER and DB_PASSWORD)

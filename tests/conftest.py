@@ -10,6 +10,7 @@ def isolated(monkeypatch, tmp_path):
     """No test may reach Groq or Sarvam with the real keys from .env, or share state."""
     monkeypatch.setattr(config, "GROQ_API_KEY", "")
     monkeypatch.setattr(config, "OFFLINE", True)
+    monkeypatch.setattr(config, "DB_ENABLED", False)
     monkeypatch.setattr(pipeline, "_sessions", {})
     monkeypatch.setattr(handoff, "_paused", set())
     monkeypatch.setattr(handoff, "_history", defaultdict(list))

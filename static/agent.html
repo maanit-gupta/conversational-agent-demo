@@ -17,7 +17,9 @@
   .case b { display: block; font-size: 14px; } .case .st { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--human); }
   .case .st.closed { color: var(--muted); } .case p { margin: 4px 0 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   section { display: flex; flex-direction: column; min-height: 0; }
-  .sum { margin: 16px 20px 0; padding: 10px 14px; background: #f5f3ff; border: 1px solid var(--human); border-radius: 10px; font-size: 13px; white-space: pre-line; }
+  .sum { margin: 16px 20px 0; padding: 12px 14px; background: #f5f3ff; border: 1px solid var(--human); border-radius: 10px; font-size: 13px; white-space: pre-line; }
+  .sum-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-weight: 600; color: var(--human); }
+  .quick { font-size: 12px; padding: 4px 10px; border-radius: 6px; }
   .msgs { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; }
   .msg { max-width: 75%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; }
   .msg.user { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
@@ -69,7 +71,18 @@ async function refresh() {
   if (!current) return;
   const r = await fetch(`/api/desk/${encodeURIComponent(current)}?after=${after}`); if (!r.ok) return;
   const c = await r.json();
-  $("sum").hidden = !c.summary; $("sum").textContent = "Summary\n" + (c.summary || "");
+  $("sum").hidden = !c.summary;
+  if (c.summary) {
+    const head = el("div", "sum-head");
+    head.append(el("span", null, "Warm Handoff Context"));
+    const draft = `Hi! I'm ${c.agent || "from support"}. I've reviewed your conversation above so you don't need to repeat anything — how can I help you right now?`;
+    const qbtn = el("button", "quick ghost", "Insert warm greeting");
+    qbtn.type = "button";
+    qbtn.disabled = !(c.paused && c.status !== "closed");
+    qbtn.onclick = () => { $("input").value = draft; $("input").focus(); };
+    head.append(qbtn);
+    $("sum").replaceChildren(head, document.createTextNode(c.summary));
+  }
   for (const m of c.messages) { $("msgs").append(el("div", "msg " + m.from, m.text)); after = Math.max(after, m.ts); }
   if (c.messages.length) $("msgs").scrollTop = $("msgs").scrollHeight;
   const live = c.paused && c.status !== "closed";

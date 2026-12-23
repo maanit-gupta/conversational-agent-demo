@@ -19,9 +19,12 @@ import re
 import time
 import uuid
 
-from app import (actions, budget, config, decider, desk, handoff, lang, phrases, sarvam, selling,
+from app import (actions, budget, config, db, decider, desk, handoff, lang, phrases, sarvam, selling,
                  services, sessionlog, state as saved_state, tracking)
+from app.local_engine import create_engine
 from app.decider import Decision, Slots
+
+_local_engine = create_engine()
 from app.dialogue import Session, Step, step
 from app.events import bus
 from app.services.food_ordering import _NUMBER_WORDS
@@ -57,6 +60,88 @@ def classify(text: str) -> str:
 
 
 _END = r"(?=[\s.,!?]|$)"
+_GREETING = re.compile(
+    r"^\W*(hi+|hello+|hey+|helo|hlo|hola|namaste|namaskar|good\s+(morning|afternoon|evening)|"
+    r"gm|gn|sup|yo|kaise\s+ho|kya\s+haal\s+hai|नमस्ते|नमस्कार|हैलो|हेलो|हाय)\W*$", re.I)
+_THANKS = re.compile(r"^\W*(thanks?|thank\s+you|thx|tysm|shukriya|dhanyawa?d|धन्यवाद|शुक्रिया)\W*$", re.I)
+_BYE = re.compile(r"^\W*(bye+|goodbye|good\s+bye|see\s+you|cya|alvida|अलविदा|बाय)\W*$", re.I)
+_FAST_CAB = re.compile(
+    r"^\W*(book\s+(a\s+)?(cab|taxi|ride)|i\s+(need|want)\s+(a\s+)?(cab|taxi|ride)|"
+    r"(need|want)\s+(a\s+)?(cab|taxi|ride)|(cab|taxi|ride)|cab\s+book\s+karo|cab\s+chahiye)\W*$", re.I)
+_FAST_FOOD = re.compile(
+    r"^\W*(order\s+(some\s+)?food|i\s+(want|need)\s+(some\s+)?food|food|khana|"
+    r"khana\s+order\s+karo|food\s+order\s+karo|khana\s+chahiye)\W*$", re.I)
+_FAST_HANDOFF = re.compile(
+    r"^\W*(human|agent|real\s+person|talk\s+to\s+(a\s+)?(human|person|agent|someone|representative)|"
+    r"connect\s+to\s+(an?\s+)?agent|insaan\s+se\s+baat\s+karo)\W*$", re.I)
+
+_FAST_SMALLTALK_REPLIES = {
+    "greeting": {
+        "en-IN": "Hi! I can help you book a cab, order food, track an order, or sort out a complaint. What would you like to do?",
+        "hi-IN": "नमस्ते! मैं कैब बुक करने, खाना ऑर्डर करने, ट्रैक करने या शिकायत में मदद कर सकता हूँ। क्या करना चाहेंगे?",
+        "hinglish": "Hi! Main cab book karne, food order karne, track karne ya complaint me madad kar sakta hoon. Kya karna chahenge?",
+    },
+    "thanks": {
+        "en-IN": "You're welcome! Let me know if you need anything else.",
+        "hi-IN": "आपका स्वागत है! कुछ और मदद चाहिए तो बताइए।",
+        "hinglish": "You're welcome! Kuch aur madad chahiye to batao.",
+    },
+    "bye": {
+        "en-IN": "Goodbye! Have a great day.",
+        "hi-IN": "अलविदा! आपका दिन शुभ हो।",
+        "hinglish": "Bye! Have a great day.",
+    },
+}
+
+
+def _fast_step(session: Session, text: str) -> tuple[Step, str | None] | None:
+    """Zero-cost rule layer for short, unambiguous messages before calling Groq.
+    Returns (step, instant_reply_key) or None to fall through to Groq."""
+    clean = text.strip()
+    if not clean or len(clean) > 60:
+        return None
+    if _FAST_HANDOFF.match(clean):
+        return step(session, Decision(intent="human_handoff", confidence=1.0, slots=Slots(),
+                                      missing_slots=[], action="handoff", followup_question_hint=None,
+                                      reason="Fast-path: user asked for a human agent.")), None
+    if _GREETING.match(clean):
+        return step(session, Decision(intent="smalltalk", confidence=1.0, slots=Slots(),
+                                      missing_slots=[], action="chat", followup_question_hint=None,
+                                      reason="Fast-path: greeting (skipped Groq).")), "greeting"
+    if _THANKS.match(clean):
+        return step(session, Decision(intent="smalltalk", confidence=1.0, slots=Slots(),
+                                      missing_slots=[], action="chat", followup_question_hint=None,
+                                      reason="Fast-path: thanks (skipped Groq).")), "thanks"
+    if _BYE.match(clean):
+        return step(session, Decision(intent="smalltalk", confidence=1.0, slots=Slots(),
+                                      missing_slots=[], action="chat", followup_question_hint=None,
+                                      reason="Fast-path: goodbye (skipped Groq).")), "bye"
+
+    idle = session.intent is None or session.stage == "booked"
+    if idle and _FAST_CAB.match(clean):
+        return step(session, Decision(intent="cab_booking", confidence=1.0, slots=Slots(),
+                                      missing_slots=["pickup", "drop"], action="ask_followup",
+                                      followup_question_hint="ask for the pickup location",
+                                      reason="Fast-path: start cab booking (skipped Groq).")), None
+    if idle and _FAST_FOOD.match(clean):
+        return step(session, Decision(intent="food_ordering", confidence=1.0, slots=Slots(),
+                                      missing_slots=["dish"], action="ask_followup",
+                                      followup_question_hint="ask what dish they want",
+                                      reason="Fast-path: start food ordering (skipped Groq).")), None
+
+    if session.stage == "confirming" and session.intent in selling.TASKS:
+        if _YES.match(clean):
+            return actions.apply(session, "confirm"), None
+        if _NO.match(clean):
+            return actions.apply(session, "cancel"), None
+    if session.stage == "offering" and session.intent in selling.TASKS:
+        if _YES.match(clean):
+            return actions.apply(session, "accept_offer"), None
+        if _NO.match(clean):
+            return actions.apply(session, "decline_offer"), None
+    return None
+
+
 _TOO_EXPENSIVE = re.compile(r"too (expensive|costly|much)|cheaper|mehe?nga|sasta|महंगा|महँगा|सस्ता", re.I)
 _CANCEL = re.compile(r"^\W*cancel\W*(it|that)?\W*$|\bcancel\b.*\b(cab|ride|taxi|order|food)\b|"
                      r"\b(cab|ride|taxi|order|food)\b.*\bcancel\b|कैंसल", re.I)
@@ -393,17 +478,91 @@ async def run_turn(session_id: str, text: str, language: str | None = None, spea
         session.revision += 1
         session.language = language
         session.history.append({"role": "user", "content": text})
+        prior_context = {
+            "intent": session.intent,
+            "stage": session.stage,
+            "slots": dict(session.slots),
+            "prefs": {k: (list(v) if isinstance(v, list) else v) for k, v in session.prefs.items()},
+            "frustration": session.frustration,
+        }
         decision = None
-        if config.GROQ_API_KEY:
+        fast_reply_key = None
+        local_res = None
+        if config.USE_LOCAL_ENGINE and not config.ENABLE_EXTERNAL_LLM:
+            local_res = _local_engine.process(
+                session, text,
+                ride=tracking.booking(session_id, "cab_booking"),
+                order=tracking.booking(session_id, "food_ordering"),
+            )
+            # Hybrid fallback: call Groq when local engine is unsure (low confidence),
+            # missed a cab choice during quoting, OR made zero progress on the open question
+            # (e.g. garbled STT like "BP Plus." when asked "now or later?").
+            prior_ask_key = prior_context["stage"] == "collecting" and session.ask and session.ask["key"]
+            asked_same_again = (
+                prior_ask_key
+                and local_res.step.stage == "collecting"
+                and local_res.step.missing_slots
+                and local_res.step.action == "ask_followup"
+                and not local_res.entities.to_slots_dict()
+                and local_res.intent_result.intent not in ("accept", "reject", "cancellation", "human_handoff", "tracking", "conflict_resolution", "recommendation_request")
+            )
+            missed_cab_choice = (
+                prior_context["stage"] == "quoting"
+                and prior_context["intent"] == "cab_booking"
+                and local_res.entities.vehicle is None
+                and local_res.intent_result.intent not in ("accept", "reject", "price_objection", "cheapest_request", "cancellation", "human_handoff", "tracking", "conflict_resolution")
+            )
+            # Universal hybrid fallback rule: only let local_engine answer when it
+            # is genuinely high-confidence (exact/regex). Any fuzzy guess, medium/low
+            # confidence, missed cab choice, or repeated question goes straight to Groq.
+            is_fuzzy = local_res.intent_result.matched.startswith("fuzzy")
+            use_groq_fallback = (
+                config.ENABLE_GROQ_FALLBACK
+                and bool(config.GROQ_API_KEY)
+                and not config.OFFLINE
+                and (
+                    local_res.confidence_band != "high"
+                    or is_fuzzy
+                    or missed_cab_choice
+                    or asked_same_again
+                )
+            )
+            if use_groq_fallback:
+                groq_start = time.perf_counter()
+                decision = await decider.decide(session.state(), session.history)
+                groq_ms = int((time.perf_counter() - groq_start) * 1000)
+                if decision is not None:
+                    source = "groq_fallback"
+                    result = step(session, decision, ride=tracking.booking(session_id, "cab_booking"),
+                                  order=tracking.booking(session_id, "food_ordering"))
+                else:
+                    result = local_res.step
+                    decision = local_res.decision
+                    fast_reply_key = local_res.reply_key
+                    source = "local_engine"
+                    groq_ms = None
+            else:
+                result = local_res.step
+                decision = local_res.decision
+                fast_reply_key = local_res.reply_key
+                source = "local_engine"
+                groq_ms = None  # Never report local engine time under the "Groq" timing row.
+        elif config.GROQ_API_KEY and (fast := _fast_step(session, text)):
+            result, fast_reply_key = fast
+            source = "fast_path"
+        elif config.GROQ_API_KEY:
             decision = await decider.decide(session.state(), session.history)
             groq_ms = int((time.perf_counter() - groq_start) * 1000)
             said, source = decision, "groq"
+            result = step(session, said, ride=tracking.booking(session_id, "cab_booking"),
+                          order=tracking.booking(session_id, "food_ordering"))
         else:
             said, source = _stub_decision(session, text), "stub"
-        result = step(session, said, ride=tracking.booking(session_id, "cab_booking"),
-                      order=tracking.booking(session_id, "food_ordering"))
+            result = step(session, said, ride=tracking.booking(session_id, "cab_booking"),
+                          order=tracking.booking(session_id, "food_ordering"))
         return await _carry_out(session_id, session, turn, result, source, decision, text, language,
-                                speak, stt_ms, groq_ms, start)
+                                speak, stt_ms, groq_ms, start, fast_reply_key=fast_reply_key,
+                                prior_context=prior_context)
 
 
 async def run_action(session_id: str, type_: str, value=None, state: str | None = None,
@@ -427,11 +586,13 @@ async def run_action(session_id: str, type_: str, value=None, state: str | None 
 
 async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step, source: str,
                      decision: Decision | None, text: str, language: str, speak: bool,
-                     stt_ms: int | None, groq_ms: int | None, start: float) -> dict:
+                     stt_ms: int | None, groq_ms: int | None, start: float,
+                     fast_reply_key: str | None = None,
+                     prior_context: dict | None = None) -> dict:
     """Everything after the decision: events, endpoint fires, the reply, its audio, the log."""
     turn.emit("language", code=language, name=lang.name(language))
     turn.emit("decision", source=source, ms=groq_ms,
-              json=decision.model_dump() if source == "groq" and decision else None,
+              json=decision.model_dump() if source in ("groq", "groq_fallback", "local_engine") and decision else None,
               final_action=result.action, final_reason=result.reason)
     turn.emit("slots", intent=result.intent, confidence=result.confidence,
               slots=result.slots, missing_slots=result.missing_slots,
@@ -442,9 +603,21 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
     fired, tracked = [], None
     chat_ms, chat_live = 0, False
     if result.action == "handoff":
-        template = handoff.summary(session_id, text)
+        ctx_obj = session
+        if prior_context and prior_context.get("intent"):
+            from types import SimpleNamespace
+            ctx_obj = SimpleNamespace(**prior_context)
+        template = handoff.summary(
+            session_id, text,
+            session=ctx_obj,
+            reason=result.reason,
+            tracked=tracking.for_session(session_id),
+        )
         t0 = time.perf_counter()
-        summary, chat_live = await _sarvam(turn, template, sarvam.handoff_summary, session.history)
+        if source in ("local_engine", "groq_fallback") and not config.ENABLE_EXTERNAL_LLM:
+            summary, chat_live = template, False
+        else:
+            summary, chat_live = await _sarvam(turn, template, sarvam.handoff_summary, session.history)
         chat_ms += int((time.perf_counter() - t0) * 1000)
         event = services.fire("human_handoff", {"reason": result.reason, "summary": summary},
                               source=source, session_id=session_id)
@@ -453,15 +626,24 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
         if event["status"] == "ok":
             handoff.pause(session_id)
             desk.open_case(session_id, event["response"], session.history)
+            db.save_handoff(session_id, {"reason": result.reason, "summary": summary}, event["response"], language)
     cancelled = None
     if result.cancel and (cancelled := tracking.cancel(result.cancel)):
         turn.emit("tracking", **_tracking_fields(cancelled))
+        db.update_status(cancelled["id"], "cancelled")
     for intent, slots in result.fires:
         event = services.fire(intent, slots, source=source, session_id=session_id)
         turn.add(event)
         fired.append(event)
-        if event["status"] == "ok" and (t := tracking.start(session_id, intent, event["response"], request=slots)):
-            turn.emit("tracking", **_tracking_fields(t))
+        if event["status"] == "ok":
+            if intent == "cab_booking":
+                db.save_cab_booking(session_id, slots, event["response"], language)
+            elif intent == "food_ordering":
+                db.save_food_order(session_id, slots, event["response"], language)
+            elif intent == "conflict_resolution":
+                db.save_conflict(session_id, slots, event["response"], language)
+            if t := tracking.start(session_id, intent, event["response"], request=slots):
+                turn.emit("tracking", **_tracking_fields(t))
     if result.action == "track":
         tracked = tracking.find(session_id, result.order_id)
         if tracked:
@@ -473,15 +655,51 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
     facts = _facts(session_id, session, result, fired, tracked, cancelled, language, text)
     template = " ".join(filter(None, [_template_reply(result, fired, tracked), warning]))
     template = phrases.translate(template, language)
-    t0 = time.perf_counter()
-    reply, live = await _sarvam(turn, template, sarvam.reply, language, facts, session.history[:-1])
-    if live and warning:  # the template already has it
-        reply = sarvam.with_warning(reply, lang.allergy_warning(language))
-    chat_ms += int((time.perf_counter() - t0) * 1000)
+    free_turn = (source in ("fast_path", "tap") and result.action != "handoff") or (
+        source in ("local_engine", "groq_fallback") and not config.ENABLE_EXTERNAL_LLM
+    )
+    if free_turn:
+        rendered = None
+        if source == "local_engine":
+            if fast_reply_key and not (result.question and fast_reply_key not in ("greeting", "acknowledgement", "goodbye")):
+                rendered = _local_engine.responses.render(fast_reply_key, language)
+            elif result.cancel and cancelled:
+                rendered = _local_engine.responses.render("cancelled", language)
+            elif result.action == "handoff" and fired:
+                resp = fired[0]["response"]
+                rendered = _local_engine.responses.render(
+                    "handoff", language,
+                    agent=resp.get("agent", "Support"),
+                    queue_position=resp.get("queue_position", 1),
+                    wait_minutes=resp.get("wait_minutes", 2),
+                )
+            elif fired and fired[-1]["endpoint"] == "cab_booking":
+                resp = fired[-1]["response"]
+                if resp.get("status") != "scheduled":
+                    rendered = _local_engine.responses.render("booking_confirmed", language, **resp)
+            elif fired and fired[-1]["endpoint"] == "food_ordering":
+                resp = fired[-1]["response"]
+                base = _local_engine.responses.render("order_confirmed", language, **resp)
+                if base:
+                    rendered = " ".join(filter(None, [base, phrases.translate(warning, language) if warning else None]))
+        elif fast_reply_key and not result.question:
+            bucket = _FAST_SMALLTALK_REPLIES[fast_reply_key]
+            rendered = bucket.get(language) or bucket["en-IN"]
+        reply = rendered or template
+        live = False
+        reply_source = source
+    else:
+        t0 = time.perf_counter()
+        reply, live = await _sarvam(turn, template, sarvam.reply, language, facts, session.history[:-1])
+        if live and warning:  # the template already has it
+            reply = sarvam.with_warning(reply, lang.allergy_warning(language))
+        chat_ms += int((time.perf_counter() - t0) * 1000)
+        reply_source = "sarvam" if live else "template"
     chat_ms = chat_ms if live or chat_live else None
 
     audio, tts_ms = None, None
-    if speak and reply:
+    # Keep text/local turns 100% free unless voice STT was actually used (stt_ms is not None).
+    if speak and reply and (stt_ms is not None or not free_turn):
         t0 = time.perf_counter()
         audio, _ = await _sarvam(turn, None, sarvam.tts, reply, language)
         tts_ms = int((time.perf_counter() - t0) * 1000) if audio else None
@@ -499,7 +717,7 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
         "action": result.action, "intent": result.intent, "slots": result.slots, "stage": result.stage,
         "endpoints": [{"endpoint": e["endpoint"], "status": e["status"], "request": e["request"],
                        "response": e["response"]} for e in fired],
-        "tracking": tracked, "reply": reply, "reply_source": "sarvam" if live else "template",
+        "tracking": tracked, "reply": reply, "reply_source": reply_source,
         "timings": timings, "cost_inr": round(budget.ledger.session(session_id), 4)})
     return {"session_id": session_id, "intent": result.intent, "action": result.action,
             "reply": reply, "events": turn.events, "fires": fired, "paused": handoff.is_paused(session_id),

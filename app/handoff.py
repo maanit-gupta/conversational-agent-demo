@@ -40,14 +40,45 @@ def rebuild(session_id: str, history: list[dict]) -> None:
             pending = None
 
 
-def summary(session_id: str, text: str) -> str:
-    """Three lines for the human agent. A template; Phase 5 has Sarvam write it."""
+def summary(session_id: str, text: str, session=None, reason: str = "", tracked: list[dict] | None = None) -> str:
+    """Structured warm-handoff brief for the human agent (zero LLM cost).
+
+    Includes the latest request, reason, active task slots, allergies/preferences,
+    recent bookings/orders, frustration signal, and prior turn context so the
+    customer never has to repeat themselves.
+    """
     turns = _history[session_id]
-    earlier = f'"{turns[-1]["user"]}"' if turns else "nothing, this is the first message"
+    lines = [f'Customer now says: "{text}"']
+    if reason:
+        lines.append(f"Reason: {reason}")
+
+    if session is not None:
+        if session.frustration >= 0.6:
+            lines.append(f"Mood: Frustrated ({session.frustration:.2f}) — empathize first")
+        if session.intent and session.intent != "human_handoff":
+            slot_bits = [f"{k}={v}" for k, v in (session.slots or {}).items() if v is not None]
+            pref_bits = [
+                f"{k}={', '.join(v) if isinstance(v, list) else v}"
+                for k, v in (session.prefs or {}).items()
+                if v is not None and v != []
+            ]
+            details = ", ".join([*slot_bits, *pref_bits]) or "no details yet"
+            stage = f" [{session.stage}]" if session.stage else ""
+            lines.append(f"Active task: {session.intent}{stage} ({details})")
+        elif session.prefs and session.prefs.get("allergies"):
+            al = session.prefs["allergies"]
+            al_text = ", ".join(al) if isinstance(al, list) else str(al)
+            lines.append(f"Allergies noted: {al_text}")
+
+    if tracked:
+        recent = [f"{t.get('id')} ({t.get('stage', 'active')})" for t in tracked[-3:]]
+        lines.append(f"Recent bookings/orders: {', '.join(recent)}")
+
+    earlier = f'"{turns[-1]["user"]}"' if turns else "none (first message)"
     last_reply = turns[-1]["bot"] if turns else "none yet"
-    return "\n".join([f'Customer now says: "{text}"',
-                      f"Before that: {earlier} ({len(turns)} earlier turns)",
-                      f"Last bot reply: {last_reply}"])
+    lines.append(f"Before that: {earlier} ({len(turns)} earlier turns)")
+    lines.append(f"Last bot reply: {last_reply}")
+    return "\n".join(lines)
 
 
 def log_paused_input(session_id: str, text: str) -> None:

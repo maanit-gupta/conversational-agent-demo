@@ -16,6 +16,7 @@ import {
   type ViewAction,
 } from '@/lib/api'
 import { type Ear, Mic, type Recording, Speaker } from '@/lib/audio'
+import { BrowserSTT, hasBrowserSTT, hasBrowserTTS, speakLocal, stopLocalSpeech } from '@/lib/browser-voice'
 import { Monitor, type Tracked } from '@/lib/monitor'
 
 const RETRY_DELAYS_MS = [800, 2000, 4000]
@@ -118,6 +119,7 @@ export class Call {
   private speakingId: string | null = null
   private abort = new AbortController() // replaced when the call ends, so late answers are dropped
   private mic: Mic | null = null
+  private browserStt: BrowserSTT | null = null
   private readonly speaker = new Speaker()
   private pollTimer?: number
   private lastAgentTs = 0
@@ -167,6 +169,36 @@ export class Call {
     this.phase = 'connecting'
     this.update()
     const { signal } = this.abort
+
+    // Zero-cost voice path: use browser Web Speech API (STT + TTS) when available.
+    if (hasBrowserSTT()) {
+      try {
+        const stt = new BrowserSTT({
+          lang: 'en-IN',
+          onTranscript: (text) => {
+            if (signal.aborted || this.muted || this.phase !== 'live' || this.mode !== 'voice') return
+            this.cutReply()
+            this.addSegment({ role: 'user', text, channel: 'voice' })
+            this.queue.push({ text })
+            void this.work()
+          },
+          onError: (err) => {
+            if (err === 'not-allowed' || err === 'service-not-allowed') {
+              this.withoutMic(NOTICES.micDenied)
+            }
+          },
+        })
+        this.browserStt = stt
+        this.mode = 'voice'
+        this.startedAt = Date.now()
+        this.endedAt = undefined
+        stt.start()
+        await this.connect(signal)
+        return
+      } catch {
+        this.browserStt = null
+      }
+    }
 
     let mic: Mic
     try {
@@ -381,15 +413,18 @@ export class Call {
 
   /** Push-to-talk button or space bar down. */
   press = () => {
-    if (this.handsFree || !this.canRecord() || !this.mic) return
+    if (this.handsFree || !this.canRecord() || (!this.mic && !this.browserStt)) return
     this.cutReply()
-    this.mic.press()
+    if (this.mic) this.mic.press()
+    else this.browserStt?.start()
     this.activity = 'listening'
     this.update()
   }
 
   release = () => {
-    if (!this.handsFree) this.mic?.release()
+    if (this.handsFree) return
+    if (this.mic) this.mic.release()
+    else this.browserStt?.stop()
   }
 
   /** The page is going away. The call can be started again (React mounts twice in development). */
@@ -423,6 +458,8 @@ export class Call {
   }
 
   private withoutMic(notice: string) {
+    this.browserStt?.close()
+    this.browserStt = null
     this.mic?.close()
     this.mic = null
     this.notice = notice
@@ -441,9 +478,9 @@ export class Call {
       if (signal.aborted) return
       try {
         const config = await request<ServerConfig>('/api/config', { signal }, 8000)
-        this.phase = this.mic ? 'live' : 'idle'
-        if (config.offline) this.notice = NOTICES.offline
-        else if (config.total_inr >= config.budget_limit_inr) this.stopVoice()
+        this.phase = this.mic || this.browserStt ? 'live' : 'idle'
+        if (config.offline && !this.browserStt) this.notice = NOTICES.offline
+        else if (config.total_inr >= config.budget_limit_inr && !this.browserStt) this.stopVoice()
         this.settle()
         void this.work()
         return
@@ -555,26 +592,43 @@ export class Call {
     if (joined) this.handoff = joined.response as Handoff
   }
 
-  /** Captions the reply and speaks it. */
-  private async say(response: { reply: string | null; audio?: string | null }, signal: AbortSignal) {
+  /** Captions the reply and speaks it (recorded audio via Speaker, otherwise free browser TTS). */
+  private async say(response: { reply: string | null; audio?: string | null; language?: string }, signal: AbortSignal) {
     if (!response.reply) return
     const id = this.addSegment({ role: 'assistant', text: response.reply })
-    if (!response.audio || (this.voiceOff && !this.replaying)) return
+    if (this.voiceOff && !this.replaying) return
     // Something else is already waiting to be sent: don't talk over it.
     if (this.queue.length) return
-    this.speakingId = id
-    await this.speaker.play(response.audio, () => {
-      this.activity = 'speaking'
-      this.update()
-    })
-    if (!signal.aborted && this.speakingId === id) this.speakingId = null
+    if (response.audio) {
+      this.speakingId = id
+      await this.speaker.play(response.audio, () => {
+        this.activity = 'speaking'
+        this.update()
+      })
+      if (!signal.aborted && this.speakingId === id) this.speakingId = null
+      return
+    }
+    const wantVoice = (this.phase === 'live' && this.mode === 'voice') || this.speakTyped
+    if (!this.replaying && wantVoice && hasBrowserTTS()) {
+      this.speakingId = id
+      await speakLocal(response.reply, response.language, () => {
+        this.activity = 'speaking'
+        this.update()
+      })
+      if (!signal.aborted && this.speakingId === id) this.speakingId = null
+    }
   }
 
   /** Stop talking, and mark in the captions where the reply was cut. */
   private cutReply() {
+    const localStopped = stopLocalSpeech()
     const heard = this.speaker.stop()
     const id = this.speakingId
     this.speakingId = null
+    if (localStopped && heard === null) {
+      this.activity = 'interrupted'
+      return true
+    }
     if (heard === null || !id) return false
     this.segments = this.segments.map((s) => {
       if (s.id !== id) return s
@@ -658,6 +712,8 @@ export class Call {
     this.abort.abort()
     this.abort = new AbortController()
     this.cutReply()
+    this.browserStt?.close()
+    this.browserStt = null
     this.mic?.close()
     this.mic = null
     this.queue = []

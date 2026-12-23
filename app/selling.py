@@ -146,12 +146,42 @@ def offer_text(offer: dict) -> str:
             f"({offer['model']}), {_rupees(offer['fare_inr'])}. {offer['line']} Shall I switch you to it?")
 
 
+def split_suggestion(options: list[dict], prefs: dict) -> dict | None:
+    """Cheapest multi-cab split when no single vehicle fits everyone or all bags."""
+    import math
+
+    people = max(1, int(prefs.get("passengers") or 1))
+    bags = max(0, int(prefs.get("luggage") or 0))
+    best = None
+    for o in options:
+        by_seats = math.ceil(people / max(1, o["seats"]))
+        by_bags = math.ceil(bags / max(1, o["bags"])) if bags else 1
+        count = max(2, by_seats, by_bags)
+        cand = {
+            "count": count,
+            "vehicle": o["id"],
+            "model": o["model"],
+            "fare_each": o["fare_inr"],
+            "total_fare": o["fare_inr"] * count,
+            "total_seats": o["seats"] * count,
+            "total_bags": o["bags"] * count,
+        }
+        if best is None or cand["total_fare"] < best["total_fare"]:
+            best = cand
+    return best
+
+
 def quoting_text(slots: dict, prefs: dict, options: list[dict]) -> str:
     best = recommended(options)
     if not best:
+        split = split_suggestion(options, prefs)
+        if split:
+            return (f"No single cab takes that many. I'd suggest {split['count']} {split['vehicle']}s "
+                    f"({split['total_seats']} seats, {split['total_bags']} bags total) for about "
+                    f"{_rupees(split['total_fare'])} in all. Shall I start with the first cab?")
         big = max(options, key=lambda o: o["seats"])
         return (f"No single cab takes that many. The biggest, the {big['id']}, seats {big['seats']} with "
-                f"{big['bags']} bags. Can fewer people or bags travel?")
+                f"{big['bags']} bags. Would you like to book 2 cabs instead?")
     over = ", which is over your budget" if best["over_budget"] else ""
     return (f"I'd suggest the {best['id']} at {_rupees(best['fare_inr'])}{over}. {best['line']} "
             f"Which one would you like?")
@@ -582,9 +612,14 @@ def build_view(session, tracked: list[dict] = ()) -> dict:
                 "fare_inr": r["fare_inr"], "passengers": session.prefs.get("passengers"),
                 "luggage": session.prefs.get("luggage")}
 
+    route = None
+    if task == "cab_booking" and stage != "booked":
+        route = {"pickup": str(session.slots["pickup"]) if session.slots.get("pickup") else None,
+                 "drop": str(session.slots["drop"]) if session.slots.get("drop") else None}
+
     booked = [{"id": t["id"], "kind": t["kind"], "title": t["title"], "total_inr": t.get("total_inr"),
                "can_cancel": can_cancel(t["kind"], t["stage"])}
               for t in tracked if t["kind"] in TASKS and t["stage"] != "cancelled"]
     return {"task": task, "stage": stage, "ask": ask and {"key": ask["key"], "text": ask["text"]},
             "chips": chips, "options": options, "offer": offer, "cart": cart, "ride": ride,
-            "prefs": dict(session.prefs), "booked": booked}
+            "route": route, "prefs": dict(session.prefs), "booked": booked}

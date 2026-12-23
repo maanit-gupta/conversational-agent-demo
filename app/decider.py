@@ -154,7 +154,9 @@ that doesn't apply. Never leave a key out.
 - A short answer such as a place name fills the slot that was just asked for.
 - In Hindi and Hinglish, "X se" means "from X": the restaurant for food, the pickup for a cab. \
 "X tak" and "X ke liye" mean "to X": the drop. Keep the place out of the dish. "Home", "ghar" and \
-"office" are places: use them as given.
+"office" are places: use them as given. For a well-known airport, station or landmark, resolve it to \
+its full official name with the city when unambiguous (e.g. "delhi airport" -> "Indira Gandhi International \
+Airport, New Delhi").
 - Dish, restaurant and place names may come in any script. Copy Latin and Devanagari as heard. From any other \
 script, write them in Latin letters with the usual English spelling: "மசாலா தோசை" is "Masala Dosa", \
 "এয়ারপোর্ট" is "Airport".
