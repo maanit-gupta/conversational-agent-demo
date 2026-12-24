@@ -23,6 +23,15 @@ def _build_slots(
                 merged[k] = v
     extracted = entities.to_slots_dict()
     for k, v in extracted.items():
+        # Never overwrite an already-confirmed specific pickup time with bare "later".
+        if k == "time" and str(v).strip().lower() == "later" and merged.get("time") and str(merged["time"]).strip().lower() != "later":
+            continue
+        # Merge airport terminal cleanly into existing pickup instead of replacing it.
+        if k == "pickup" and state.ask_key == "terminal" and merged.get("pickup"):
+            term_val = str(v).strip()
+            if term_val.lower() not in str(merged["pickup"]).lower():
+                merged["pickup"] = f"{term_val}, {merged['pickup']}"
+            continue
         # Preserve allergies by merging instead of wiping previous ones.
         if k == "allergies" and merged.get("allergies"):
             merged[k] = selling.merge_allergies(merged["allergies"], selling.parse_allergies(v) or [])
@@ -81,7 +90,13 @@ class ContextResolver:
             )
 
         # 2. Pure social / smalltalk intents (unless message also carries booking entities).
-        if intent in ("greeting", "acknowledgement", "goodbye") and not has_entities:
+        if intent == "goodbye" and not has_entities:
+            return Decision(
+                intent="smalltalk", confidence=conf, slots=Slots(),
+                missing_slots=[], action="chat", followup_question_hint="END_CALL",
+                reason=f"Local context: farewell ({intent_res.matched})",
+            )
+        if intent in ("greeting", "acknowledgement") and not has_entities:
             return Decision(
                 intent="smalltalk", confidence=conf, slots=Slots(),
                 missing_slots=[], action="chat", followup_question_hint=None,
@@ -90,10 +105,29 @@ class ContextResolver:
 
         # 3. Context-aware accept / reject.
         if intent == "accept" and domain in selling.TASKS:
-            # When no single cab fits and the bot suggested booking multiple cabs,
-            # replying "ok"/"yes" starts the first cab using the cheapest split vehicle.
+            # Never assume "now" when the user says bare "yes" to "Now or later?".
+            if domain == "cab_booking" and stage == "collecting" and ask_key == "time" and not entities.time:
+                return Decision(
+                    intent=domain, confidence=0.90, slots=_build_slots(state, domain, entities),
+                    missing_slots=["time"], action="ask_followup",
+                    followup_question_hint="Would you like the cab right now?",
+                    reason="Local context: ambiguous yes for pickup time — clarifying",
+                )
+            # When the bot offered a single fitting cab ("I have a Hyundai Aura... Would you like to proceed?"),
+            # replying "yes"/"book it" selects that cab and continues to payment/confirm.
             if domain == "cab_booking" and stage == "quoting":
                 opts = selling.cab_options(state.slots, state.prefs)
+                fitting = [o for o in opts if o["fits"]]
+                if len(fitting) == 1:
+                    chosen = fitting[0]
+                    slots = _build_slots(state, domain, entities)
+                    slots.vehicle = chosen["id"]
+                    return Decision(
+                        intent=domain, confidence=0.94, slots=slots,
+                        missing_slots=[], action="fire_endpoint", followup_question_hint=None,
+                        user_move="none", choice=chosen["id"],
+                        reason=f"Local context: accepted single available vehicle {chosen['id']}",
+                    )
                 if not selling.recommended(opts) and opts:
                     split = selling.split_suggestion(opts, state.prefs)
                     chosen = next((o for o in opts if split and o["id"] == split["vehicle"]),
@@ -132,7 +166,9 @@ class ContextResolver:
             move = "decline"
             if stage == "confirming":
                 move = "cancel"
-            elif stage == "collecting" and ask_key in ("budget_inr", "diet", "spice", "payment", "passengers", "time"):
+            elif stage == "collecting" and ask_key in ("budget_inr", "diet", "spice", "payment", "passengers", "luggage", "time"):
+                if ask_key not in state.session.skipped:
+                    state.session.skipped.append(ask_key)
                 move = "decline"
             return Decision(
                 intent=domain, confidence=max(conf, 0.90), slots=slots,
@@ -258,6 +294,20 @@ class ContextResolver:
                 user_move="none",
                 choice=entities.vehicle if domain == "cab_booking" else None,
                 reason=f"Local context: entity reply for {domain}",
+            )
+
+        # 11b. Bare complete route ("Bangalore to Mumbai") at conversation start implies cab_booking.
+        if not domain and entities.pickup and entities.drop:
+            slots = _build_slots(state, "cab_booking", entities, preserve_existing=False)
+            missing = list(SERVICES["cab_booking"].missing(slots.model_dump(exclude_none=True)))
+            return Decision(
+                intent="cab_booking", confidence=0.88, slots=slots,
+                missing_slots=missing,
+                action="fire_endpoint" if not missing else "ask_followup",
+                followup_question_hint=None,
+                user_move="none",
+                choice=entities.vehicle,
+                reason="Local context: bare pickup-to-drop route implies cab_booking",
             )
 
         # 12. Unclear / unknown input — handle locally with no LLM call.

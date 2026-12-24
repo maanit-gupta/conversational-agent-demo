@@ -86,7 +86,7 @@ class ConversationEngine:
 
         # 3. Confidence band & handler dispatch (never falls back to an external LLM)
         reply_key: str | None = None
-        if decision is None or intent_res.confidence < self.config.medium_confidence:
+        if decision is None or (intent_res.confidence < self.config.medium_confidence and decision.confidence < self.config.medium_confidence):
             if intent_res.confidence < self.config.medium_confidence:
                 band = "low"
                 result = self.fallback_handler.handle_fallback(
@@ -104,7 +104,23 @@ class ConversationEngine:
             if intent_res.intent in ("greeting", "acknowledgement", "goodbye") and not entities.to_slots_dict():
                 reply_key = intent_res.intent
 
-            if decision.intent == "human_handoff" or decision.action == "handoff":
+            if decision.followup_question_hint == "END_CALL":
+                # Politely close the conversation without cancelling any confirmed booking.
+                session.clear_task()
+                session.pending = []
+                result = Step(
+                    action="chat",
+                    intent="smalltalk",
+                    slots={},
+                    missing_slots=[],
+                    confidence=decision.confidence,
+                    reason=decision.reason,
+                    hint="END_CALL",
+                    stage="ending",
+                    question=None,
+                )
+                reply_key = "goodbye"
+            elif decision.intent == "human_handoff" or decision.action == "handoff":
                 result = self.handoff_handler.handle(session, decision)
             elif decision.intent == "cab_booking":
                 result = self.cab_handler.handle(session, decision, ride=ride)

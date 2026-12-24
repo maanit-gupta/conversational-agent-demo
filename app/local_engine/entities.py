@@ -38,7 +38,11 @@ _PASSENGERS_RE = re.compile(
     re.I,
 )
 _LUGGAGE_RE = re.compile(
-    rf"\b(\d+|{_NUM_WORD_PATTERN})\s*(?:bags?|luggage|suitcases?|backpacks?|trolleys?)\b",
+    rf"\b(\d+|{_NUM_WORD_PATTERN})\s*(?:bags?|backs?|luggage|suitcases?|backpacks?|trolleys?)\b",
+    re.I,
+)
+_TERMINAL_EXTRACT_RE = re.compile(
+    r"\b(terminal\s*\d+|t\s*-?\s*[1-4]|international\s+terminal|domestic\s+terminal)\b",
     re.I,
 )
 _QTY_RE = re.compile(
@@ -221,18 +225,39 @@ class EntityExtractor:
             val = parse_number_phrase(m.group(1))
             if val is not None and val >= 0:
                 ent.luggage = val
+        elif ask_key == "luggage":
+            val = parse_number_phrase(norm)
+            if val is not None and val >= 0:
+                ent.luggage = val
 
-        # 4. Booking time
+        # 3b. Airport terminal answer (e.g. "Terminal 3" or "T3")
+        if ask_key == "terminal":
+            if m := _TERMINAL_EXTRACT_RE.search(norm):
+                term = re.sub(r"^t\s*-?\s*(\d+)$", r"Terminal \1", m.group(1).strip(), flags=re.I).title()
+                ent.pickup = term
+            elif re.fullmatch(r"[1-4]", norm.strip()):
+                ent.pickup = f"Terminal {norm.strip()}"
+
+        # 4. Booking time (rich EN / HI / Hinglish via schedule_service)
         if _TIME_NOW_RE.search(norm):
             ent.time = "now"
-        elif m := _TIME_LATER_RE.search(norm):
-            ent.time = (m.group(1) or m.group(2) or m.group(3) or m.group(4)).strip()
+        else:
+            from app.schedule_service import parse_schedule
+            parsed_sched = parse_schedule(norm)
+            if parsed_sched.kind == "scheduled" and parsed_sched.label:
+                ent.time = parsed_sched.label
+            elif parsed_sched.kind == "date_only" and parsed_sched.label:
+                ent.time = parsed_sched.label
+            elif m := _TIME_LATER_RE.search(norm):
+                ent.time = (m.group(1) or m.group(2) or m.group(3) or m.group(4)).strip()
 
-        # 5. Vehicle category
+        # 5. Vehicle category (with STT brand fuzzy support like "Bharati Suzuki" -> Maruti/mini)
         for vehicle, aliases in VEHICLE_SYNONYMS.items():
             if any(re.search(rf"\b{re.escape(a)}\b", norm) for a in aliases):
                 ent.vehicle = vehicle
                 break
+        if not ent.vehicle and any(w in norm for w in ("suzuki", "maruthi", "bharati suzuki", "bharti suzuki", "maruti suzuki")):
+            ent.vehicle = "mini"
 
         # 6. Pickup & drop (avoid treating "from Chaat Junction" as cab pickup if dish/restaurant matched).
         menu = SERVICES["food_ordering"]
@@ -259,16 +284,29 @@ class EntityExtractor:
             ent.pickup = _clean_place(m.group(1))
             ent.drop = _clean_place(m.group(2))
         elif not is_food_from:
-            # Handle "mumbai airport to chandigarh" (without leading "from").
+            # Handle "Can you book a cab for me Chandigarh to Delhi?" (strip leading command words).
+            cleaned_for_route = re.sub(
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+|pls\s+|i\s+(?:want|need)\s+(?:to\s+)?)*"
+                r"(?:book\s+(?:a\s+)?(?:cab|ride|taxi)\s+(?:for\s+me\s+)?|(?:a\s+)?(?:cab|ride|taxi)\s+(?:for\s+me\s+)?)*"
+                r"(?:from\s+)?",
+                "",
+                norm,
+                flags=re.I,
+            ).strip()
             if m := re.match(
                 r"^(.+?)\s+too?\s+(?:the\s+)?(.+?)(?=\s+(?:right\s+now|now|today|tomorrow|at|around|under|below|"
                 r"within|budget|for|with|please)|[.,!?]|$)",
-                norm,
+                cleaned_for_route,
                 re.I,
             ):
                 p = _clean_place(m.group(1))
                 d = _clean_place(m.group(2))
-                if p and d and not re.search(r"\b(book|need|want|cab|taxi|ride|i|me|please|go|take|get)\b", p, re.I):
+                if p and d and not re.search(
+                    r"\b(book|need|want|cab|taxi|ride|i|me|please|go|take|get|"
+                    r"change|destination|drop|pickup|make|update|switch|set|time|date|"
+                    r"passenger|passengers|bag|bags|luggage|people|person)\b",
+                    p, re.I,
+                ):
                     ent.pickup = p
                     ent.drop = d
             if not ent.drop:

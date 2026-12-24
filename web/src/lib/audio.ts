@@ -7,13 +7,18 @@ const RATE = 16_000
 const PREROLL_S = 0.6
 const CHUNK = 2048
 
-const SPEECH = 0.02 // RMS level that counts as talking
+const SPEECH = 0.02 // Base RMS level that counts as talking
+const NOISE_FLOOR_INIT = 0.006 // Initial ambient estimate before adaptation
+const NOISE_ADAPT_ALPHA = 0.04 // Slow EMA so fans/AC adapt without eating speech
+const NOISE_MARGIN = 2.6 // Speech must exceed noiseFloor * margin
+const MAX_ADAPT_THRESHOLD = 0.065 // Cap so loud rooms don't mute soft valid answers
 const BOT_TALKING = 1.8 // times louder over the bot: echo cancellation leaves some of its audio
+const CLIP_LIMIT = 0.98 // Prevent harsh digital clipping
 const SILENCE_MS = 900
 const START_MS = 120
 const BARGE_MS = 250
 const MAX_REC_MS = 25_000
-const MIN_REC_MS = 400
+const MIN_REC_MS = 320 // Preserve short valid answers ("yes", "no", "skip", "two")
 
 export interface Recording {
   wav: Blob
@@ -60,7 +65,7 @@ function toWav(chunks: Float32Array[], inRate: number): Recording {
     const to = Math.max(from + 1, Math.min(total, Math.floor((i + 1) * ratio)))
     let sum = 0
     for (let j = from; j < to; j++) sum += all[j]
-    const v = Math.max(-1, Math.min(1, sum / (to - from)))
+    const v = Math.max(-CLIP_LIMIT, Math.min(CLIP_LIMIT, sum / (to - from)))
     pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff
   }
   const d = new DataView(buffer)
@@ -92,13 +97,20 @@ export class Mic {
   private loudMs = 0
   private quietMs = 0
   private current = 0
+  private noiseFloor = NOISE_FLOOR_INIT
   private enabled = true
+  private appliedSettings: MediaTrackSettings | null = null
 
   /** Asks for permission. Rejects with the browser's DOMException when there is no microphone. */
-  static async open(options: MicOptions) {
+  static async open(options: MicOptions & { autoGainControl?: boolean }) {
     if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('No microphone access here', 'NotSupportedError')
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: options.autoGainControl ?? false, // Disabled by default to avoid amplifying distant chatter
+        channelCount: 1,
+      },
     })
     const ctx = new AudioContext()
     if (ctx.state === 'suspended') await ctx.resume()
@@ -109,6 +121,8 @@ export class Mic {
     this.stream = stream
     this.ctx = ctx
     this.options = options
+    const track = stream.getAudioTracks()[0]
+    this.appliedSettings = track?.getSettings?.() ?? null
     this.processor = ctx.createScriptProcessor(CHUNK, 1, 1)
     this.processor.onaudioprocess = (e) => this.hear(new Float32Array(e.inputBuffer.getChannelData(0)))
     const silent = ctx.createGain()
@@ -117,6 +131,17 @@ export class Mic {
     this.processor.connect(silent)
     silent.connect(ctx.destination)
     for (const track of stream.getTracks()) track.onended = () => this.options.onLost()
+  }
+
+  /** Developer diagnostics for live microphone, noise floor, and adaptive VAD threshold. */
+  getDiagnostics() {
+    const threshold = Math.min(MAX_ADAPT_THRESHOLD, Math.max(SPEECH, this.noiseFloor * NOISE_MARGIN))
+    return {
+      rms: Number(this.current.toFixed(4)),
+      noiseFloor: Number(this.noiseFloor.toFixed(4)),
+      adaptiveThreshold: Number(threshold.toFixed(4)),
+      appliedSettings: this.appliedSettings,
+    }
   }
 
   get isRecording() {
@@ -178,13 +203,19 @@ export class Mic {
     const ms = (chunk.length / this.ctx.sampleRate) * 1000
     const value = rms(chunk)
     this.current = Math.max(value, this.current * 0.8) // falls gently, so the meter doesn't flicker
+    const threshold = Math.min(MAX_ADAPT_THRESHOLD, Math.max(SPEECH, this.noiseFloor * NOISE_MARGIN))
 
     if (this.recording) {
       this.recording.push(chunk)
       this.recordedMs += ms
-      this.quietMs = value > SPEECH ? 0 : this.quietMs + ms
+      this.quietMs = value > threshold ? 0 : this.quietMs + ms
       if (this.recordedMs > MAX_REC_MS || (this.handsFree && this.quietMs > SILENCE_MS)) this.finish()
       return
+    }
+
+    // Track ambient noise floor slowly during non-speech frames (handles fans/AC/traffic).
+    if (value < threshold) {
+      this.noiseFloor = this.noiseFloor * (1 - NOISE_ADAPT_ALPHA) + value * NOISE_ADAPT_ALPHA
     }
 
     this.preroll.push(chunk)
@@ -192,7 +223,7 @@ export class Mic {
     if (this.preroll.length > keep) this.preroll.splice(0, this.preroll.length - keep)
 
     const ear = this.handsFree ? this.options.ear() : 'off'
-    this.loudMs = value > (ear === 'barge' ? SPEECH * BOT_TALKING : SPEECH) ? this.loudMs + ms : 0
+    this.loudMs = value > (ear === 'barge' ? threshold * BOT_TALKING : threshold) ? this.loudMs + ms : 0
     if (ear === 'off' || this.loudMs <= (ear === 'barge' ? BARGE_MS : START_MS)) return
     this.begin([...this.preroll])
     this.options.onSpeechStart()

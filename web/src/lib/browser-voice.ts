@@ -4,6 +4,7 @@
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string
+  confidence?: number
 }
 
 interface SpeechRecognitionResultLike {
@@ -51,30 +52,56 @@ export class BrowserSTT {
   private readonly rec: SpeechRecognitionLike
   private running = false
   private shouldRun = false
-  private readonly onTranscript: (text: string) => void
+  private readonly onTranscript: (text: string, confidence?: number) => void
   private readonly onError?: (error: string) => void
+  private pendingChunks: string[] = []
+  private pendingConf: number[] = []
+  private flushTimer: number | null = null
+  private readonly debounceMs: number
 
   constructor(options: {
     lang?: string
-    onTranscript: (text: string) => void
+    debounceMs?: number
+    onTranscript: (text: string, confidence?: number) => void
     onError?: (error: string) => void
   }) {
     const Ctor = getCtor()
     if (!Ctor) throw new Error('Browser SpeechRecognition is not available')
     this.onTranscript = options.onTranscript
     this.onError = options.onError
+    this.debounceMs = options.debounceMs ?? 750
     const rec = new Ctor()
     rec.lang = options.lang ?? 'en-IN'
     rec.continuous = true
     rec.interimResults = false
 
     rec.onresult = (event) => {
+      let added = false
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const res = event.results[i]
         if (!res.isFinal) continue
-        const text = res[0]?.transcript?.trim()
-        if (text) this.onTranscript(text)
+        const alt = res[0]
+        const text = alt?.transcript?.trim()
+        if (text && /[\w\u0900-\u097f]/.test(text)) {
+          this.pendingChunks.push(text)
+          if (typeof alt?.confidence === 'number' && alt.confidence > 0) {
+            this.pendingConf.push(alt.confidence)
+          }
+          added = true
+        }
       }
+      if (!added) return
+      if (this.flushTimer !== null) window.clearTimeout(this.flushTimer)
+      this.flushTimer = window.setTimeout(() => {
+        this.flushTimer = null
+        const combined = this.pendingChunks.join(' ').trim()
+        const avgConf = this.pendingConf.length
+          ? this.pendingConf.reduce((a, b) => a + b, 0) / this.pendingConf.length
+          : undefined
+        this.pendingChunks = []
+        this.pendingConf = []
+        if (combined) this.onTranscript(combined, avgConf)
+      }, this.debounceMs)
     }
 
     rec.onerror = (event) => {
@@ -110,6 +137,12 @@ export class BrowserSTT {
 
   stop() {
     this.shouldRun = false
+    if (this.flushTimer !== null) {
+      window.clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    const combined = this.pendingChunks.join(' ').trim()
+    this.pendingChunks = []
     if (!this.running) return
     try {
       this.rec.stop()
@@ -117,10 +150,16 @@ export class BrowserSTT {
       // Ignore if already stopped.
     }
     this.running = false
+    if (combined) this.onTranscript(combined)
   }
 
   close() {
     this.shouldRun = false
+    if (this.flushTimer !== null) {
+      window.clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    this.pendingChunks = []
     this.rec.onresult = null
     this.rec.onerror = null
     this.rec.onend = null

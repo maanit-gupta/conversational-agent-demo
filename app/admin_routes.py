@@ -83,6 +83,25 @@ class DriverBody(BaseModel):
     is_active: bool = True
 
 
+class ScheduleDayBody(BaseModel):
+    day_of_week: int = Field(ge=0, le=6)
+    start_time: str = "08:00"
+    end_time: str = "22:00"
+    is_working_day: bool = True
+    timezone: str = "Asia/Kolkata"
+
+
+class ScheduleSaveBody(BaseModel):
+    days: list[ScheduleDayBody]
+
+
+class ExceptionBody(BaseModel):
+    start_dt: str
+    end_dt: str
+    exception_type: str = "leave"
+    reason: str = ""
+
+
 class DriverStatusBody(BaseModel):
     availability_status: str | None = None
     account_status: str | None = None
@@ -332,6 +351,15 @@ async def patch_driver_status(driver_id: int, body: DriverStatusBody, user: dict
             params.append(val)
     if not updates:
         raise HTTPException(status_code=400, detail="No status fields provided.")
+    if body.availability_status == "online":
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT availability_status FROM drivers WHERE id = %s", (driver_id,))
+            row = cur.fetchone()
+            if row and row["availability_status"] == "on_trip":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Driver is currently on_trip. Use Complete Ride instead of setting online directly.",
+                )
     params.append(driver_id)
     with db.connect() as conn, conn.cursor() as cur:
         cur.execute(f"UPDATE drivers SET {', '.join(updates)} WHERE id = %s", params)
@@ -441,20 +469,188 @@ async def preview_pricing(body: FarePreviewBody, _: dict = Depends(auth.require_
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@router.get("/api/admin/drivers/{driver_id}/schedule")
+async def get_driver_schedule(driver_id: int, _: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    return {"items": admin_repo.get_driver_schedule(driver_id)}
+
+
+@router.put("/api/admin/drivers/{driver_id}/schedule")
+async def update_driver_schedule(driver_id: int, body: ScheduleSaveBody, user: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    items = admin_repo.save_driver_schedule(driver_id, [d.model_dump() for d in body.days], actor=user["email"])
+    return {"items": items}
+
+
+@router.get("/api/admin/drivers/{driver_id}/exceptions")
+async def list_driver_exceptions(driver_id: int, _: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    return {"items": admin_repo.list_driver_exceptions(driver_id)}
+
+
+@router.post("/api/admin/drivers/{driver_id}/exceptions")
+async def create_driver_exception(driver_id: int, body: ExceptionBody, user: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    eid = admin_repo.add_driver_exception(
+        driver_id, body.start_dt, body.end_dt, body.exception_type, body.reason, actor=user["email"]
+    )
+    return {"id": eid}
+
+
+@router.delete("/api/admin/drivers/exceptions/{exc_id}")
+async def remove_driver_exception(exc_id: int, user: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    ok = admin_repo.delete_driver_exception(exc_id, actor=user["email"])
+    if not ok:
+        raise HTTPException(status_code=404, detail="Exception not found.")
+    return {"id": exc_id, "deleted": True}
+
+
+@router.get("/api/admin/scheduled-bookings")
+async def list_scheduled_bookings(scope: str = "all", _: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    return {"items": admin_repo.list_scheduled_bookings(scope)}
+
+
 @router.get("/api/admin/rides")
 async def list_rides(q: str = "", _: dict = Depends(auth.require_admin)) -> dict:
     _db_required()
     return {"items": admin_repo.list_table("rides", search=q)}
 
 
-@router.post("/api/admin/rides/{ride_id}/complete")
-async def complete_ride(ride_id: str, user: dict = Depends(auth.require_admin)) -> dict:
+class CompleteRideBody(BaseModel):
+    final_fare_inr: int | None = Field(default=None, ge=0)
+    payment_status: str | None = Field(default=None)
+    admin_notes: str | None = Field(default=None, max_length=1000)
+
+
+class CloseRideBody(BaseModel):
+    closure_reason: str = Field(min_length=2, max_length=120)
+    admin_notes: str = Field(default="", max_length=1000)
+    final_fare_inr: int | None = Field(default=None, ge=0)
+    payment_status: str | None = Field(default=None)
+
+
+class RescheduleRideBody(BaseModel):
+    new_pickup_at: str = Field(min_length=10, max_length=32)
+    reason: str = Field(default="", max_length=255)
+
+
+class RideStatusBody(BaseModel):
+    status: str = Field(pattern="^(in_progress|cancelled|arrived)$")
+    reason: str = Field(default="", max_length=255)
+
+
+@router.get("/api/admin/drivers-ops")
+async def get_drivers_ops(_: dict = Depends(auth.require_admin)) -> dict:
     _db_required()
-    ok = admin_repo.release_driver_for_ride(ride_id, "completed")
-    if not ok:
+    return admin_repo.get_drivers_ops()
+
+
+@router.get("/api/admin/drivers-timeline")
+async def get_drivers_timeline(date: str = "", _: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    from datetime import date as dt_date
+    d = date.strip() or dt_date.today().isoformat()
+    try:
+        dt_date.fromisoformat(d)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format (use YYYY-MM-DD).")
+    return admin_repo.get_drivers_timeline(d)
+
+
+@router.get("/api/admin/trips/live")
+async def list_live_trips(_: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    return {"items": admin_repo.list_live_trips()}
+
+
+@router.get("/api/admin/trips/history")
+async def list_trip_history(status: str = "all", q: str = "", _: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    return {"items": admin_repo.list_trip_history(status=status, search=q)}
+
+
+@router.get("/api/admin/rides/{ride_id}")
+async def get_ride_detail(ride_id: str, _: dict = Depends(auth.require_admin)) -> dict:
+    _db_required()
+    detail = admin_repo.get_ride_detail(ride_id)
+    if not detail:
         raise HTTPException(status_code=404, detail="Ride not found.")
-    admin_repo.log_audit(user["email"], "COMPLETE", "ride", ride_id)
-    return {"ride_id": ride_id, "status": "completed"}
+    return detail
+
+
+@router.post("/api/admin/rides/{ride_id}/complete")
+async def complete_ride(
+    ride_id: str,
+    body: CompleteRideBody = CompleteRideBody(),
+    user: dict = Depends(auth.require_admin),
+) -> dict:
+    _db_required()
+    try:
+        return admin_repo.complete_trip_tx(
+            ride_id,
+            user["email"],
+            final_fare_inr=body.final_fare_inr,
+            payment_status=body.payment_status,
+            admin_notes=body.admin_notes,
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.post("/api/admin/rides/{ride_id}/close")
+async def close_ride(
+    ride_id: str,
+    body: CloseRideBody,
+    user: dict = Depends(auth.require_admin),
+) -> dict:
+    _db_required()
+    try:
+        return admin_repo.close_trip_tx(
+            ride_id,
+            user["email"],
+            closure_reason=body.closure_reason,
+            admin_notes=body.admin_notes,
+            final_fare_inr=body.final_fare_inr,
+            payment_status=body.payment_status,
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.post("/api/admin/rides/{ride_id}/reschedule")
+async def reschedule_ride(
+    ride_id: str,
+    body: RescheduleRideBody,
+    user: dict = Depends(auth.require_admin),
+) -> dict:
+    _db_required()
+    try:
+        return admin_repo.reschedule_ride(ride_id, user["email"], body.new_pickup_at, reason=body.reason)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.patch("/api/admin/rides/{ride_id}/status")
+async def patch_ride_status(
+    ride_id: str,
+    body: RideStatusBody,
+    user: dict = Depends(auth.require_admin),
+) -> dict:
+    _db_required()
+    try:
+        return admin_repo.update_ride_status_admin(ride_id, user["email"], body.status, reason=body.reason)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
 
 @router.get("/api/admin/audit-logs")

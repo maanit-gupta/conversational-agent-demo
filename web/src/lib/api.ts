@@ -64,6 +64,12 @@ export interface TurnResponse {
   audio?: string | null
   events: ServerEvent[]
   paused: boolean
+  /** True when the user said farewell and the call should disconnect after TTS completes. */
+  /** True when background noise / unrelated chatter was ignored without changing state. */
+  ignored?: boolean
+  continue_listening?: boolean
+  pause_silence?: boolean
+  end_call?: boolean
   language?: string
   heard_nothing?: boolean
   view?: View

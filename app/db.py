@@ -188,12 +188,17 @@ def save_cab_booking(session_id: str, request_slots: dict, response: dict, langu
                 INSERT INTO cab_bookings (
                     ride_id, session_id, pickup, drop_location, ride_time, vehicle, driver,
                     distance_km, fare_inr, eta_minutes, passengers, luggage, budget_inr,
-                    payment, note, status
-                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    payment, note, status, booking_type, scheduled_pickup_at, estimated_drop_at,
+                    pickup_timezone, assignment_status
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON DUPLICATE KEY UPDATE
                     status = VALUES(status),
                     fare_inr = VALUES(fare_inr),
-                    driver = VALUES(driver)
+                    driver = VALUES(driver),
+                    booking_type = VALUES(booking_type),
+                    scheduled_pickup_at = VALUES(scheduled_pickup_at),
+                    estimated_drop_at = VALUES(estimated_drop_at),
+                    assignment_status = VALUES(assignment_status)
                 """,
                 (
                     response["ride_id"],
@@ -212,6 +217,11 @@ def save_cab_booking(session_id: str, request_slots: dict, response: dict, langu
                     response.get("payment", "cash"),
                     response.get("note") or request_slots.get("note"),
                     response.get("status", "driver_assigned"),
+                    response.get("booking_type", "immediate"),
+                    response.get("scheduled_pickup_at"),
+                    response.get("estimated_drop_at"),
+                    response.get("pickup_timezone", "Asia/Kolkata"),
+                    response.get("assignment_status", "assigned"),
                 ),
             )
         return True

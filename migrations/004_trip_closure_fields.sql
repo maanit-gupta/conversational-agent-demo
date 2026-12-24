@@ -1,0 +1,3 @@
+-- Phase 4: Trip completion, administrative closure, and payment review fields.
+-- Non-destructive, preserves all existing bookings and records.
+-- Column additions are executed idempotently in admin_repo.run_migrations().
