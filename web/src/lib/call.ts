@@ -22,6 +22,7 @@ import { Monitor, type Tracked } from '@/lib/monitor'
 const RETRY_DELAYS_MS = [800, 2000, 4000]
 const POLL_MS = 2000
 const TRACK_MS = 3000
+const SILENCE_TIMEOUT_MS = 30_000
 const SPEAK_KEY = 'speakReplies'
 
 const NOTICES = {
@@ -33,7 +34,7 @@ const NOTICES = {
 }
 
 type Phase = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error' | 'ended'
-type Turn = { text: string } | { recording: Recording } | { action: ViewAction; label: string }
+type Turn = { text: string; sttConfidence?: number; voice?: boolean } | { recording: Recording } | { action: ViewAction; label: string }
 
 export interface Handoff {
   handoff_id?: string
@@ -122,6 +123,8 @@ export class Call {
   private browserStt: BrowserSTT | null = null
   private readonly speaker = new Speaker()
   private pollTimer?: number
+  private silenceTimer?: number
+  private silenceCount = 0
   private lastAgentTs = 0
   private handoff: Handoff | null = null
   private resuming = false
@@ -175,11 +178,11 @@ export class Call {
       try {
         const stt = new BrowserSTT({
           lang: 'en-IN',
-          onTranscript: (text) => {
+          onTranscript: (text, confidence) => {
             if (signal.aborted || this.muted || this.phase !== 'live' || this.mode !== 'voice') return
-            this.cutReply()
-            this.addSegment({ role: 'user', text, channel: 'voice' })
-            this.queue.push({ text })
+            // Ignore echo while the bot's own TTS is playing or while a turn is already in flight.
+            if (this.speakingId !== null || this.busy) return
+            this.queue.push({ text, sttConfidence: confidence, voice: true })
             void this.work()
           },
           onError: (err) => {
@@ -253,6 +256,7 @@ export class Call {
   sendText = (text: string) => {
     text = text.trim()
     if (!text) return
+    this.resetSilence()
     this.speaker.unlock()
     if (this.phase === 'ended' || this.replaying) this.newConversation()
     this.cutReply()
@@ -544,7 +548,15 @@ export class Call {
         state: this.savedState,
       }
       return 'text' in turn
-        ? postJson<TurnResponse>('/api/turn', { ...rest, text: turn.text }, signal)
+        ? postJson<TurnResponse>(
+            '/api/turn',
+            {
+              ...rest,
+              text: turn.text,
+              ...(typeof turn.sttConfidence === 'number' ? { stt_confidence: turn.sttConfidence } : {}),
+            },
+            signal,
+          )
         : postJson<TurnResponse>('/api/action', { ...rest, type: turn.action.type, value: turn.action.value }, signal)
     }
     const form = new FormData()
@@ -562,6 +574,14 @@ export class Call {
     if (response.heard_nothing) {
       this.addNote(stopped ? 'That was not heard. Please type it instead.' : "Didn't catch that. Please say it again.")
       return
+    }
+    if (response.ignored) {
+      // Background noise / side-conversation ignored: keep listening without adding a user bubble or changing state.
+      return
+    }
+    if ('text' in turn && turn.voice) {
+      this.resetSilence()
+      this.addSegment({ role: 'user', text: response.transcript || turn.text, channel: 'voice' })
     }
     if (response.state) this.savedState = response.state
     const { state: _, ...saved } = response
@@ -582,6 +602,10 @@ export class Call {
       this.handoff = null
     }
     await this.say(response, signal)
+    if (!signal.aborted && response.end_call && this.phase === 'live') {
+      // Stop mic, timers, and disconnect cleanly after farewell TTS finishes.
+      this.end()
+    }
   }
 
   /** The parts of a response the screen draws. Shared by live turns and replays. */
@@ -617,6 +641,7 @@ export class Call {
       })
       if (!signal.aborted && this.speakingId === id) this.speakingId = null
     }
+    this.armSilence()
   }
 
   /** Stop talking, and mark in the captions where the reply was cut. */
@@ -708,7 +733,36 @@ export class Call {
     return open && !this.busy && !this.queue.length && !this.paused && !this.replaying
   }
 
+  private resetSilence() {
+    clearTimeout(this.silenceTimer)
+    this.silenceTimer = undefined
+    this.silenceCount = 0
+  }
+
+  private armSilence() {
+    clearTimeout(this.silenceTimer)
+    this.silenceTimer = undefined
+    if (this.phase !== 'live' || this.mode !== 'voice' || this.paused || this.replaying || this.busy) return
+    this.silenceTimer = window.setTimeout(() => {
+      if (this.phase !== 'live' || this.mode !== 'voice' || this.paused || this.busy || this.speakingId) return
+      this.silenceCount++
+      if (this.silenceCount === 1) {
+        this.addSegment({ role: 'assistant', text: 'Are you still there?' })
+        if (hasBrowserTTS()) void speakLocal('Are you still there?', 'en-IN')
+        this.armSilence()
+      } else if (this.silenceCount === 2) {
+        this.addSegment({ role: 'assistant', text: 'Would you like to continue with your booking?' })
+        if (hasBrowserTTS()) void speakLocal('Would you like to continue with your booking?', 'en-IN')
+        this.armSilence()
+      } else {
+        this.addSegment({ role: 'assistant', text: 'Ending the call due to inactivity. Nothing has been booked or cancelled.' })
+        this.end()
+      }
+    }, SILENCE_TIMEOUT_MS)
+  }
+
   private hangUp() {
+    this.resetSilence()
     this.abort.abort()
     this.abort = new AbortController()
     this.cutReply()

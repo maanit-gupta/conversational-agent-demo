@@ -169,6 +169,11 @@ INTENT_PHRASES: dict[str, tuple[str, ...]] = {
     ),
     "goodbye": (
         "bye", "goodbye", "good bye", "see you", "cya", "alvida", "take care", "अलविदा", "बाय",
+        "no thank you then", "no, thank you then", "that's all", "thats all", "nothing else",
+        "i'm good", "im good", "okay bye", "ok bye", "thanks goodbye", "thank you bye",
+        "bas itna hi", "theek hai bye", "thik hai bye", "nahi chahiye", "rehne do",
+        "leave it", "all good thanks", "no more help", "end call", "hang up",
+        "no need", "no need thanks", "ok thanks", "okay thanks", "okay thank you", "ok thank you",
     ),
     "human_handoff": (
         "real person", "human", "human agent", "live agent", "customer support", "support agent",

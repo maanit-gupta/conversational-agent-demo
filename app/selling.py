@@ -46,7 +46,7 @@ QUESTIONS = {
 }
 # Questions that may be skipped.
 CAB_OPTIONAL = ("passengers", "time", "budget_inr")  # asked in this order
-OPTIONAL = (*CAB_OPTIONAL, "diet", "spice", "payment")
+OPTIONAL = (*CAB_OPTIONAL, "luggage", "terminal", "diet", "spice", "payment")
 
 SPICY = 2  # a dish this hot or hotter is worth asking about
 SPICE_LABELS = ("not spicy", "mild", "medium-hot", "very hot")
@@ -68,6 +68,13 @@ ALLERGEN_WORDS = {
 _NO_ALLERGY = re.compile(r"^\W*(none|no|nil|nothing|no allerg\w*|not allergic|nahi|nahin|kuch nahi|kuch nahin|"
                          r"कोई नहीं|कुछ नहीं|नहीं)\W*$", re.I)
 _LATER = ("later", "baad mein", "baad me", "बाद में")  # "later" is not yet a time
+_TERMINAL_RE = re.compile(r"\b(?:terminal\s*\d+|t\s*-?\s*[1-4]|international\s+terminal|domestic\s+terminal)\b", re.I)
+
+
+def needs_airport_terminal(pickup: str | None) -> bool:
+    """True when pickup is an airport and no terminal has been confirmed yet."""
+    text = str(pickup or "").strip()
+    return bool(text and "airport" in text.lower() and not _TERMINAL_RE.search(text))
 
 
 def new_prefs() -> dict:
@@ -84,13 +91,25 @@ def question(intent: str, missing: list[str], skipped: list[str] = ()) -> dict |
 
 
 def cab_question(slots: dict, prefs: dict, skipped: list[str]) -> dict | None:
-    """The next optional question about a ride, skipping what is known or waved away."""
+    """The next question about a ride, skipping what is already known or explicitly skipped."""
+    if needs_airport_terminal(slots.get("pickup")) and "terminal" not in skipped:
+        return {"key": "terminal", "text": "Which terminal should I pick you up from?"}
     time = str(slots.get("time") or "").strip().lower()
     if time in _LATER:
         return {"key": "time", "text": "What time should the cab come?"}
-    known = {"passengers": prefs.get("passengers") is not None or prefs.get("luggage") is not None,
-             "time": bool(time), "budget_inr": prefs.get("budget_inr") is not None}
-    return next(({"key": k, "text": QUESTIONS[k]} for k in CAB_OPTIONAL if not known[k] and k not in skipped), None)
+    has_pax = prefs.get("passengers") is not None
+    has_bags = prefs.get("luggage") is not None
+    if not has_pax and not has_bags and "passengers" not in skipped:
+        return {"key": "passengers", "text": QUESTIONS["passengers"]}
+    if has_pax and not has_bags and "luggage" not in skipped:
+        return {"key": "luggage", "text": "And how many bags will you have?"}
+    if not has_pax and has_bags and "passengers" not in skipped:
+        return {"key": "passengers", "text": "How many people are travelling?"}
+    if not time and "time" not in skipped:
+        return {"key": "time", "text": QUESTIONS["time"]}
+    if prefs.get("budget_inr") is None and "budget_inr" not in skipped:
+        return {"key": "budget_inr", "text": QUESTIONS["budget_inr"]}
+    return None
 
 
 # ---- cab types ------------------------------------------------------------------
@@ -100,8 +119,9 @@ def cab_options(slots: dict, prefs: dict) -> list[dict]:
     that takes the people and bags and is inside the budget, else the cheapest that takes them."""
     service = SERVICES["cab_booking"]
     people, bags, budget = prefs.get("passengers") or 1, prefs.get("luggage") or 0, prefs.get("budget_inr")
+    sched_dt = service._scheduled_dt(slots) if hasattr(service, "_scheduled_dt") else None
     out = []
-    for kind, info in service.types(pickup=slots.get("pickup", "")).items():
+    for kind, info in service.types(pickup=slots.get("pickup", ""), scheduled_dt=sched_dt).items():
         fare = service.quote({**slots, "vehicle": kind})["fare_inr"]
         out.append({"id": kind, "model": info["model"], "seats": info["seats"], "bags": info["bags"],
                     "line": info["line"], "fare_inr": fare,
@@ -185,7 +205,11 @@ def quoting_text(slots: dict, prefs: dict, options: list[dict]) -> str:
         big = max(options, key=lambda o: o["seats"])
         return (f"No single cab takes that many. The biggest, the {big['id']}, seats {big['seats']} with "
                 f"{big['bags']} bags. Would you like to book 2 cabs instead?")
+    fitting = [o for o in options if o["fits"]]
     over = ", which is over your budget" if best["over_budget"] else ""
+    if len(fitting) == 1:
+        return (f"I have a {best['model']} ({best['id']}) available for {_rupees(best['fare_inr'])}{over}. "
+                f"Would you like to proceed?")
     return (f"I'd suggest the {best['id']} at {_rupees(best['fare_inr'])}{over}. {best['line']} "
             f"Which one would you like?")
 

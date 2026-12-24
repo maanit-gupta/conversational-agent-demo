@@ -15,10 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from contextlib import asynccontextmanager
 
-from app import actions, admin_repo, admin_routes, budget, config, db, desk, handoff, lang, pipeline, sarvam, selling, services, sessionlog, tracking
+from app import actions, admin_repo, admin_routes, budget, config, db, desk, handoff, lang, pipeline, sarvam, selling, services, sessionlog, tracking, webhook_routes
 from app import state as saved_state
 from app.events import bus
 
+import utils.transport
+import utils.session
 # Offline voice: no STT, so a recording stands for this phrase unless the page sends its own.
 CANNED_TRANSCRIPT = "Book a cab to the airport"
 MAX_AUDIO_BYTES = 3_000_000
@@ -35,6 +37,7 @@ async def _lifespan(_: FastAPI):
 
 app = FastAPI(title="Voice agent with live endpoint display", lifespan=_lifespan)
 app.include_router(admin_routes.router)
+app.include_router(webhook_routes.router)
 # The React app, built from web/ (npm run build); its page is also served at /. check_dir: the API still starts without a build.
 app.mount("/app", StaticFiles(directory=config.ROOT / "static" / "app", html=True, check_dir=False), name="web")
 
@@ -49,6 +52,7 @@ class Turn(SessionRef):
     text: str = Field(min_length=1, max_length=2000)
     speak: bool = False
     state: str | None = Field(default=None, max_length=saved_state.MAX_STATE_CHARS)  # from the last response
+    stt_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class Action(SessionRef):
@@ -103,7 +107,13 @@ async def get_config() -> dict:
 
 @app.post("/api/turn")
 async def turn(body: Turn) -> dict:
-    return await pipeline.run_turn(body.session_id, body.text, speak=body.speak, state=body.state)
+    return await pipeline.run_turn(
+        body.session_id,
+        body.text,
+        speak=body.speak,
+        state=body.state,
+        stt_confidence=body.stt_confidence,
+    )
 
 
 @app.post("/api/action")

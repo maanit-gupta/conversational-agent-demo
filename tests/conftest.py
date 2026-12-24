@@ -12,6 +12,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "OFFLINE", True)
     monkeypatch.setattr(config, "DB_ENABLED", False)
     monkeypatch.setattr(pipeline, "_sessions", {})
+    monkeypatch.setattr(pipeline, "_recent_turns", {})
     monkeypatch.setattr(handoff, "_paused", set())
     monkeypatch.setattr(handoff, "_history", defaultdict(list))
     monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")

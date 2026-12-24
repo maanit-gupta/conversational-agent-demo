@@ -3,7 +3,9 @@ import zlib
 
 import httpx
 
-from app import db
+from datetime import timedelta
+
+from app import db, schedule_service
 from app.services.base import MockService, find, fixture, text_of
 
 _ROAD_FACTOR = 1.3  # roads are longer than straight lines
@@ -83,11 +85,21 @@ class CabBooking(MockService):
         self.data = fixture("fares.json")
         self.names = fixture("names.json")
 
+    def _scheduled_dt(self, slots: dict):
+        raw_time = text_of(slots.get("time"))
+        if not raw_time or raw_time.lower() == "now":
+            return None
+        parsed = schedule_service.parse_schedule(raw_time)
+        if parsed.kind == "scheduled" and parsed.pickup_dt_local is not None:
+            return parsed.pickup_dt_local
+        return None
+
     def quote(self, slots: dict) -> dict:
         """The price of this ride using live DB category/pricing when MySQL is enabled."""
         pickup = text_of(slots.get("pickup")) or "Current location"
         drop = text_of(slots.get("drop")) or "Not given"
-        all_types = self.types(pickup=pickup)
+        sched_dt = self._scheduled_dt(slots)
+        all_types = self.types(pickup=pickup, scheduled_dt=sched_dt)
         if not all_types:
             return {"pickup": pickup, "drop": drop, "time": text_of(slots.get("time")) or "now",
                     "vehicle": text_of(slots.get("vehicle")) or "unavailable", "model": "Unavailable",
@@ -120,12 +132,12 @@ class CabBooking(MockService):
         kind = next((k for k, v in all_types.items() if find([k, *v.get("aliases", [])], wanted)), None)
         return {"vehicle": kind} if kind else {}
 
-    def types(self, pickup: str = "") -> dict[str, dict]:
+    def types(self, pickup: str = "", scheduled_dt=None) -> dict[str, dict]:
         """Every cab type: live MySQL catalog (strictly city-filtered when DB is enabled)."""
         if db.is_enabled():
             try:
                 from app import admin_repo
-                live = admin_repo.live_cab_types(pickup=pickup)
+                live = admin_repo.live_cab_types(pickup=pickup, scheduled_dt=scheduled_dt)
                 if live is not None:
                     return live
             except Exception:
@@ -138,20 +150,40 @@ class CabBooking(MockService):
         return [p["name"] for p in self.data["places"] if not (other and find(p["aliases"], other))]
 
     def fire(self, slots: dict) -> dict:
-        """Book the ride using a REAL online driver & assigned vehicle from MySQL when enabled."""
+        """Book the ride using a REAL online driver & assigned vehicle from MySQL when enabled.
+        For future scheduled rides, evaluates schedules/exceptions/reservations instead of
+        current live online status, and writes a driver_reservations row."""
         q = self.quote(slots)
+        sched_dt = self._scheduled_dt(slots)
+        is_scheduled = sched_dt is not None
+        ride_id = self.new_id()
         driver_name = self.rng.choice(self.names["drivers"])
         plate = f"{self.rng.choice(self.names['plate_prefixes'])} " \
                 f"{''.join(self.rng.choices('ABCDEFGHJKLMNPRSTUVWXYZ', k=2))} {self.rng.randint(1000, 9999)}"
         vehicle_label = f"{q['model']} ({q['vehicle']}), {plate}"
-        status = "driver_assigned" if q["time"].lower() == "now" else "scheduled"
+        status = "scheduled" if is_scheduled else ("driver_assigned" if q["time"].lower() == "now" else "scheduled")
         driver_code = None
         driver_rating = None
+        est_duration_min = max(30, round((float(q["distance_km"] or 0) / 40.0) * 60)) if q["distance_km"] else 60
+        sched_pickup_iso = sched_dt.replace(tzinfo=None).isoformat(sep=" ", timespec="seconds") if is_scheduled else None
+        est_drop_iso = (sched_dt.replace(tzinfo=None) + timedelta(minutes=est_duration_min)).isoformat(sep=" ", timespec="seconds") if is_scheduled else None
 
         if db.is_enabled():
             from app import admin_repo
-            matched = admin_repo.match_driver_and_vehicle(q["vehicle"], q["pickup"])
-            if matched and admin_repo.reserve_driver_and_vehicle(matched["driver_id"], matched["vehicle_id"]):
+            if is_scheduled:
+                matched = admin_repo.match_scheduled_driver_and_vehicle(
+                    q["vehicle"], q["pickup"], sched_dt, duration_min=est_duration_min
+                )
+                reserved = bool(
+                    matched and admin_repo.create_reservation(
+                        matched["driver_id"], matched["vehicle_id"], ride_id,
+                        matched["reserved_from"], matched["reserved_until"],
+                    )
+                )
+            else:
+                matched = admin_repo.match_driver_and_vehicle(q["vehicle"], q["pickup"])
+                reserved = bool(matched and admin_repo.reserve_driver_and_vehicle(matched["driver_id"], matched["vehicle_id"]))
+            if matched and reserved:
                 driver_name = matched["full_name"]
                 driver_code = matched.get("driver_code")
                 driver_rating = matched.get("avg_rating")
@@ -162,13 +194,18 @@ class CabBooking(MockService):
                 vehicle_label = f"{full_model} ({matched['category_code']}), {plate}"
             else:
                 return {
-                    "ride_id": self.new_id(),
+                    "ride_id": ride_id,
                     "status": "no_driver_available",
+                    "booking_type": "scheduled" if is_scheduled else "immediate",
+                    "scheduled_pickup_at": sched_pickup_iso,
+                    "estimated_drop_at": est_drop_iso,
+                    "pickup_timezone": schedule_service.DEFAULT_TZ,
+                    "assignment_status": "unassigned",
                     "pickup": q["pickup"],
                     "drop": q["drop"],
                     "time": q["time"],
                     "vehicle": f"{q['model']} ({q['vehicle']})",
-                    "driver": "No online driver available",
+                    "driver": "No driver available" if is_scheduled else "No online driver available",
                     "distance_km": q["distance_km"],
                     "fare_inr": q["fare_inr"],
                     "eta_minutes": None,
@@ -177,8 +214,13 @@ class CabBooking(MockService):
                 }
 
         return {
-            "ride_id": self.new_id(),
+            "ride_id": ride_id,
             "status": status,
+            "booking_type": "scheduled" if is_scheduled else "immediate",
+            "scheduled_pickup_at": sched_pickup_iso,
+            "estimated_drop_at": est_drop_iso,
+            "pickup_timezone": schedule_service.DEFAULT_TZ,
+            "assignment_status": "assigned",
             "pickup": q["pickup"],
             "drop": q["drop"],
             "time": q["time"],

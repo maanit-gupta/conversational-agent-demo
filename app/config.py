@@ -21,6 +21,7 @@ def is_offline(offline_flag: str, sarvam_key: str) -> bool:
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 SARVAM_API_KEY = os.environ.get("SARVAM_API_KEY", "").strip()
+SARVAM_WEBHOOK_SECRET = os.environ.get("SARVAM_WEBHOOK_SECRET", "").strip()
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "openai/gpt-oss-120b"

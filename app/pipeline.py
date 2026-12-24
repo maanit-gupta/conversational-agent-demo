@@ -19,7 +19,7 @@ import re
 import time
 import uuid
 
-from app import (actions, budget, config, db, decider, desk, handoff, lang, phrases, sarvam, selling,
+from app import (actions, budget, config, db, decider, desk, handoff, input_validator, lang, phrases, sarvam, selling,
                  services, sessionlog, state as saved_state, tracking)
 from app.local_engine import create_engine
 from app.decider import Decision, Slots
@@ -319,6 +319,8 @@ def _stub_decision(session: Session, text: str) -> Decision:
 
 
 _sessions: dict[str, Session] = {}
+_recent_turns: dict[str, tuple[str, float, dict]] = {}  # session_id -> (norm_text, ts, response)
+_DEDUP_WINDOW_S = 2.0
 
 
 def session_for(session_id: str) -> Session:
@@ -464,14 +466,104 @@ def _paused_reply(session_id: str, session: Session, turn: Turn, text: str, lang
 
 
 async def run_turn(session_id: str, text: str, language: str | None = None, speak: bool = False,
-                   stt_ms: int | None = None, started: float | None = None, state: str | None = None) -> dict:
+                   stt_ms: int | None = None, started: float | None = None, state: str | None = None,
+                   stt_confidence: float | None = None, speaker_match: bool | None = None) -> dict:
     session = session_for(session_id)
     turn = Turn(session_id)
+    turn_id = f"trn_{uuid.uuid4().hex[:10]}"
+    norm_key = " ".join(text.lower().split())
+    now_ts = time.monotonic()
+    prev = _recent_turns.get(session_id)
+    if prev and prev[0] == norm_key and (now_ts - prev[1]) <= _DEDUP_WINDOW_S:
+        # Suppress duplicate STT / WebSocket / retry events within 2s without dropping real repeats later.
+        return {**prev[2], "deduplicated": True, "turn_id": turn_id}
     async with session.lock:
         saved_state.restore(session_id, session, state)
         language = lang.follow(language, text, session.language if session.history else None)
         if handoff.is_paused(session_id):
             return _paused_reply(session_id, session, turn, text, language)
+        # Context-aware input validation BEFORE appending to history or mutating booking state.
+        ask_key_now = session.ask["key"] if session.stage == "collecting" and session.ask else None
+        validation = input_validator.validate_transcript(
+            text,
+            intent=session.intent,
+            stage=session.stage,
+            ask_key=ask_key_now,
+            stt_confidence=stt_confidence,
+            speaker_match=speaker_match,
+        )
+        turn.emit(
+            "input_validation",
+            classification=validation.classification,
+            expected_answer=validation.expectedAnswer,
+            accepted=validation.shouldUpdateState or validation.shouldGenerateResponse,
+            rejection_reason=validation.rejectionReason,
+            latency_ms=validation.latencyMs,
+        )
+        if not validation.shouldUpdateState and not validation.shouldGenerateResponse:
+            return {
+                "session_id": session_id,
+                "intent": session.intent,
+                "action": "ignore",
+                "reply": None,
+                "ignored": True,
+                "continue_listening": validation.shouldContinueListening,
+                "validation": validation.to_dict(),
+                "events": turn.events,
+                "fires": [],
+                "paused": False,
+                "language": language,
+                "transcript": text,
+                "turn_id": turn_id,
+                **_envelope(session_id, session),
+            }
+        if validation.classification == input_validator.TEMPORARY_PAUSE:
+            reply_text = (
+                "ठीक है, कोई बात नहीं — मैं इंतज़ार कर रहा हूँ।"
+                if language == "hi-IN"
+                else "Theek hai, aaram se — main wait kar raha hoon."
+                if language == "hinglish"
+                else "Sure, take your time — I'll wait right here."
+            )
+            return {
+                "session_id": session_id,
+                "intent": session.intent,
+                "action": "pause",
+                "reply": reply_text,
+                "pause_silence": True,
+                "continue_listening": True,
+                "validation": validation.to_dict(),
+                "events": turn.events,
+                "fires": [],
+                "paused": False,
+                "language": language,
+                "transcript": text,
+                "turn_id": turn_id,
+                **_envelope(session_id, session),
+            }
+        if validation.classification == input_validator.UNCERTAIN_INPUT and session.stage in ("confirming", "offering"):
+            reply_text = (
+                "माफ़ कीजिए, आवाज़ साफ नहीं आई — क्या मैं आगे बढ़ूँ?"
+                if language == "hi-IN"
+                else "Sorry, awaaz clear nahi aayi — confirm kar doon ya nahi?"
+                if language == "hinglish"
+                else "Sorry, I didn't catch that clearly — shall I go ahead and confirm?"
+            )
+            return {
+                "session_id": session_id,
+                "intent": session.intent,
+                "action": "ask_followup",
+                "reply": reply_text,
+                "continue_listening": True,
+                "validation": validation.to_dict(),
+                "events": turn.events,
+                "fires": [],
+                "paused": False,
+                "language": language,
+                "transcript": text,
+                "turn_id": turn_id,
+                **_envelope(session_id, session),
+            }
         start = started or time.perf_counter()
         groq_start = time.perf_counter()
         groq_ms = None
@@ -560,9 +652,11 @@ async def run_turn(session_id: str, text: str, language: str | None = None, spea
             said, source = _stub_decision(session, text), "stub"
             result = step(session, said, ride=tracking.booking(session_id, "cab_booking"),
                           order=tracking.booking(session_id, "food_ordering"))
-        return await _carry_out(session_id, session, turn, result, source, decision, text, language,
+        resp = await _carry_out(session_id, session, turn, result, source, decision, text, language,
                                 speak, stt_ms, groq_ms, start, fast_reply_key=fast_reply_key,
-                                prior_context=prior_context)
+                                prior_context=prior_context, turn_id=turn_id)
+        _recent_turns[session_id] = (norm_key, time.monotonic(), resp)
+        return resp
 
 
 async def run_action(session_id: str, type_: str, value=None, state: str | None = None,
@@ -588,7 +682,8 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
                      decision: Decision | None, text: str, language: str, speak: bool,
                      stt_ms: int | None, groq_ms: int | None, start: float,
                      fast_reply_key: str | None = None,
-                     prior_context: dict | None = None) -> dict:
+                     prior_context: dict | None = None,
+                     turn_id: str | None = None) -> dict:
     """Everything after the decision: events, endpoint fires, the reply, its audio, the log."""
     turn.emit("language", code=language, name=lang.name(language))
     turn.emit("decision", source=source, ms=groq_ms,
@@ -653,7 +748,11 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
     food = result.intent == "food_ordering" or any(e["endpoint"] == "food_ordering" for e in fired)
     warning = selling.allergy_note(session.prefs) if food and not result.cancel else None
     facts = _facts(session_id, session, result, fired, tracked, cancelled, language, text)
-    template = " ".join(filter(None, [_template_reply(result, fired, tracked), warning]))
+    # When clarifying "yes" on pickup time, show the exact clarifying question instead of re-asking "now or later?".
+    if source == "local_engine" and result.action == "ask_followup" and result.hint == "Would you like the cab right now?":
+        template = " ".join(filter(None, ["Would you like the cab right now?", warning]))
+    else:
+        template = " ".join(filter(None, [_template_reply(result, fired, tracked), warning]))
     template = phrases.translate(template, language)
     free_turn = (source in ("fast_path", "tap") and result.action != "handoff") or (
         source in ("local_engine", "groq_fallback") and not config.ENABLE_EXTERNAL_LLM
@@ -722,6 +821,8 @@ async def _carry_out(session_id: str, session: Session, turn: Turn, result: Step
                        "response": e["response"]} for e in fired],
         "tracking": tracked, "reply": reply, "reply_source": reply_source,
         "timings": timings, "cost_inr": round(budget.ledger.session(session_id), 4)})
-    return {"session_id": session_id, "intent": result.intent, "action": result.action,
+    end_call = result.hint == "END_CALL"
+    return {"session_id": session_id, "turn_id": turn_id, "intent": result.intent, "action": result.action,
             "reply": reply, "events": turn.events, "fires": fired, "paused": handoff.is_paused(session_id),
-            "language": language, "audio": audio, "transcript": text, **_envelope(session_id, session)}
+            "end_call": end_call, "language": language, "audio": audio, "transcript": text,
+            **_envelope(session_id, session)}

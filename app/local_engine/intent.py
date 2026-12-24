@@ -69,7 +69,13 @@ _REGEX_RULES: tuple[tuple[str, re.Pattern[str], float], ...] = (
         r"^\W*(thanks?|thank\s+you|shukriya|dhanyawa?d|got\s+it|great|awesome|cool|nice|"
         r"understood|noted|perfect|धन्यवाद|शुक्रिया)\W*$", re.I), 0.94),
     ("goodbye", re.compile(
-        r"^\W*(bye+|goodbye|good\s+bye|see\s+you|cya|alvida|take\s+care|अलविदा|बाय)\W*$", re.I), 0.95),
+        r"^\W*(bye+|goodbye|good\s+bye|see\s+you|cya|alvida|take\s+care|अलविदा|बाय|"
+        r"(?:no|nope|nah)[,\s]+(?:thank\s+you|thanks?)(?:\s+(?:then|anyway|for\s+now|bye))?|"
+        r"that'?s\s+all(?:[,\s]+(?:for\s+now|thanks?|thank\s+you|bye+|goodbye))*|nothing\s+else(?:[,\s]+(?:thanks?|bye+|goodbye))*|"
+        r"i'?m\s+(?:good|all\s+good|done)(\s+thanks?)?|all\s+good[,\s]+(?:thanks?|bye)|"
+        r"(?:ok|okay|theek\s+hai|thik\s+hai)[,\s]+(?:bye+|thanks?|thank\s+you)|(?:thanks?|thank\s+you)[,\s]+(?:bye+|goodbye)|"
+        r"no\s+need(\s+thanks?|\s+thank\s+you)?|"
+        r"leave\s+it(\s+then)?|bas\s+itna\s+hi|nahi\s+chahiye|rehne\s+do|end\s+(?:the\s+)?call|hang\s+up)\W*$", re.I), 0.96),
     ("accept", re.compile(
         r"^\W*(yes|yeah|yep|yup|sure(\s*,?\s*go\s+ahead)?|ok|okay|alright|fine|go\s+ahead|book\s+it|"
         r"place\s+(the\s+)?order|confirm(ed)?|do\s+it|please\s+do|sounds\s+good|"
@@ -145,7 +151,18 @@ class IntentDetector:
                 scores["reject"] = max(scores.get("reject", 0.0), 0.95)
                 matched_by["reject"] = norm[:24]
 
-        # 4. Priority rules: safety/handoff > conflict > tracking > price objection > cancellation > booking.
+        # 3b. Context-aware farewell: "No thanks" during an upsell/add-on offer declines
+        # that offer ONLY; outside an offer (or when saying goodbye / "that's all" /
+        # "no, thank you then"), treat as conversation termination.
+        if "goodbye" in scores and stage == "offering" and re.match(r"^\W*(?:no|nope|nah)[,\s]+(?:thank\s+you|thanks?)\W*$", norm, re.I):
+            scores.pop("goodbye", None)
+            scores["reject"] = max(scores.get("reject", 0.0), 0.95)
+            matched_by["reject"] = norm
+        if "goodbye" in scores and ("cab_booking" in scores or "food_ordering" in scores or "change_selection" in scores):
+            # e.g. "No thanks, can you order food instead?" or "No, I want a sedan."
+            scores.pop("goodbye", None)
+        if "goodbye" in scores and scores["goodbye"] >= 0.90:
+            return IntentResult("goodbye", scores["goodbye"], matched_by.get("goodbye", ""))
         if "human_handoff" in scores and scores["human_handoff"] >= 0.85:
             return IntentResult("human_handoff", scores["human_handoff"], matched_by.get("human_handoff", ""))
         if "conflict_resolution" in scores and scores["conflict_resolution"] >= 0.85:

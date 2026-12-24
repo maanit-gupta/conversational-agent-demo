@@ -12,6 +12,18 @@ class CabBookingHandler:
         self.recommender = recommender or RecommendationEngine()
 
     def handle(self, session: Session, decision: Decision, ride: dict | None = None) -> Step:
+        if decision.followup_question_hint == "Would you like the cab right now?":
+            return Step(
+                action="ask_followup",
+                intent="cab_booking",
+                slots=dict(session.slots),
+                missing_slots=["time"],
+                confidence=decision.confidence,
+                reason=decision.reason,
+                hint="Would you like the cab right now?",
+                stage="collecting",
+                question="Would you like the cab right now?",
+            )
         return step(session, decision, ride=ride)
 
 
